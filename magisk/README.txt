@@ -6,7 +6,13 @@ ADB-FTP PE Anytime
 - 内置轻量守护进程：每 20 秒检查一次端口/服务，掉线会自动拉起；空闲 CPU 接近 0。
 - 支持 WebUI（KsuWebUI 等）：在 Magisk 模块页面打开 WebUI，可直接开启/关闭无线 ADB。
   关闭后会立即停止守护进程并关闭 5555 端口，开机也不会自动开启，不占后台资源。
+- WebUI 内置「连接信息」卡片：可直接查看手机无线调试地址（手机IP:端口）、电脑 FTP 地址、FTP 用户名和密码，并支持一键复制。
+  电脑端的连接信息由 4-重启服务.bat / push_legacy_module.ps1 自动同步到模块目录的 pc_info.ini（仅 root 可读，不会明文放手机存储）。
 - 不修改 USB 调试开关；在 Android 11 以下设备上由电脑端自动放到手机存储提示刷入。
+
+WebUI 宿主：
+- Android 8.0+ 可用 KsuWebUI / MMRL 等宿主打开模块页面。
+- Android 7.x 等旧设备可用随项目附带的「ADB-FTP WebUI」宿主 APK（minSdk 21），打开后选择本模块即可。
 
 刷入方法：
 1. 打开 Magisk → 模块 → 从本地安装。

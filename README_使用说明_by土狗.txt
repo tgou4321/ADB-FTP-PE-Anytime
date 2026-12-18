@@ -54,8 +54,9 @@ ADB-FTP PE Anytime 是面向 Android 7.1+（重点适配 Android 10–17）的�
 bin\anytime_daemon.exe  无窗口后台守护（计划任务直接启动它，无 wscript/黑框）
 bin\anytime_ctl.exe     给 BAT 用的短时控制程序（仅执行 BAT 时短暂运行）
 scripts\              检测设备、保存配置、注册任务、停止服务、检查 WinFsp、推送 APK 与旧版安卓模块、备份与卸载脚本
-magisk\               Magisk 模块源码（开机无线 ADB 5555 + 轻量守护进程 + WebUI 开关）
-tools\magisk\ADB-FTP PE Anytime_Magisk_by土狗.zip  Magisk 模块（Android 7.1 到 17+ 都会自动推到手机存储，按需刷入）
+magisk\               Magisk 模块源码（开机无线 ADB 5555 + 轻量守护进程 + WebUI 开关 + 连接信息）
+tools\magisk\ADB-FTP PE Anytime_Magisk_by土狗.zip  Magisk 模块 v2.1.0（Android 7.1 到 17+ 都会自动推到手机存储，按需刷入）
+tools\webui\ADB-FTP WebUI_by土狗.apk  WebUI 宿主 APK（Android 5.0+ / minSdk 21，旧设备打开模块 WebUI 用）
 android-app\          安卓守护 APP 源码（Shizuku 守护，by土狗）
 tools\apk\ADB-FTP PE Anytime_by土狗.apk  守护 APP v2.0.0（Android 7.1+ / minSdk 25，已适配 Android 16 与 Android 7.1.2 设备）
 说明\项目介绍_by土狗.txt 项目介绍与各组件兼容性说明
@@ -77,10 +78,13 @@ legacy_backup\        旧版本归档（源码仓库不包含）
 - 自动发现：保存的地址、adb mDNS、局域网扫描（默认每 60 秒，可在 config.ini 改）
   发现新设备后自动连接、自动分配盘符并加入管理；重复设备按硬件序列号去重，不会重复挂载。
 - 手机存储推送：运行 0-一键使用.bat 或 4-重启服务.bat 时自动检测在线设备，把守护 APK
-  和 Magisk 模块 zip 都放到手机的 /storage/emulated/0/ADB-FTP PE Anytime/（没有会自动创建）；
+  、Magisk 模块 zip 和 WebUI 宿主 APK 都放到手机的 /storage/emulated/0/ADB-FTP PE Anytime/（没有会自动创建）；
   Android 7.1 到 Android 17+ 都会推，只放置不自动安装，由用户按需选择安装 APK 或刷入模块，
   不安装不影响现有挂载。模块刷入后开机自动开启 5555 并带轻量守护进程，
   可在 Magisk 模块的 WebUI 中直接开启/关闭无线 ADB，关闭后守护进程停止，不占后台资源。
+  WebUI 的「连接信息」卡片会显示手机无线调试地址（手机IP:5555）、电脑 FTP 地址、用户名和密码并支持一键复制；
+  电脑端连接信息由推送脚本自动写入模块目录的 pc_info.ini（仅 root 可读，不经过手机存储）。
+  Android 8.0+ 可用 KsuWebUI / MMRL 打开 WebUI；Android 7.x 等旧设备安装 ADB-FTP WebUI 宿主 APK 即可打开。
 - 守护 APK：通过 Shizuku 授权后每 10 秒守护一次网络 ADB 端口（默认 5555），
   Shizuku 重连时立即检查；首次授权仍需在手机弹窗点“允许”。
 - 固定盘符：按硬件序列号固定分配，IP/无线调试端口变化后仍用原盘符。

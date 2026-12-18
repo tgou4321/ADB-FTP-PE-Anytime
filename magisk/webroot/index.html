@@ -53,6 +53,21 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 .log.err { color: #ffb4bb; border-color: rgba(255,95,109,.35); background: rgba(255,95,109,.07); }
 .note { margin-top: 10px; color: var(--muted); font-size: 12px; line-height: 1.65; }
 .note b { color: #ccd6e6; font-weight: 650; }
+.conn { margin-top: 10px; }
+.conn-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.conn-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+.conn-head span { color: var(--muted); font-size: 11px; }
+.conn-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.conn-row:first-of-type { border-top: 0; padding-top: 4px; }
+.conn-label { color: var(--muted); font-size: 11.5px; margin-bottom: 3px; }
+.conn-val { font-size: 15px; font-weight: 650; word-break: break-all; }
+.conn-val.mono { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: .2px; }
+.conn-val.pass { color: var(--amber); }
+.conn-val.empty { color: var(--muted); font-weight: 500; font-size: 12.5px; }
+.copy-btn { flex: 0 0 auto; border: 1px solid var(--line); background: var(--card2); color: var(--text); border-radius: 9px; padding: 7px 11px; font-size: 12px; cursor: pointer; }
+.copy-btn:active { transform: scale(.96); }
+.conn-tip { margin-top: 6px; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+.conn-tip.warn2 { color: #ffd89e; }
 footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; }
 .hidden { display: none !important; }
 @media (max-width: 370px) { .grid { grid-template-columns: 1fr; } }
@@ -88,10 +103,46 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
   </section>
 
   <section class="grid">
-    <div class="stat"><span>无线 ADB 端口</span><strong>5555</strong><small id="stPort">-</small></div>
+    <div class="stat"><span>无线 ADB 端口</span><strong id="stPortNum">5555</strong><small id="stPort">-</small></div>
     <div class="stat"><span>守护进程</span><strong id="stWatchdog">-</strong><small id="stWatchdogDesc">-</small></div>
     <div class="stat"><span>设备 Android</span><strong id="stAndroid">-</strong><small id="stSdk">-</small></div>
     <div class="stat"><span>模块版本</span><strong id="stVersion">-</strong><small>ADB-FTP PE Anytime</small></div>
+  </section>
+
+  <section class="card conn">
+    <div class="conn-head">
+      <h2>连接信息</h2>
+      <span id="connUpdated">-</span>
+    </div>
+    <div class="conn-row">
+      <div>
+        <div class="conn-label">手机无线调试（ADB 地址）</div>
+        <div id="connAdb" class="conn-val mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connAdb">复制</button>
+    </div>
+    <div class="conn-row">
+      <div>
+        <div class="conn-label">电脑 FTP 地址</div>
+        <div id="connFtp" class="conn-val mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connFtp">复制</button>
+    </div>
+    <div class="conn-row">
+      <div>
+        <div class="conn-label">FTP 用户名</div>
+        <div id="connUser" class="conn-val mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connUser">复制</button>
+    </div>
+    <div class="conn-row">
+      <div>
+        <div class="conn-label">FTP 密码</div>
+        <div id="connPass" class="conn-val pass mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connPass">复制</button>
+    </div>
+    <div id="connTip" class="conn-tip">电脑端运行 4-重启服务.bat 后会自动同步连接信息到手机。</div>
   </section>
 
   <div id="log" class="log">准备就绪。</div>
@@ -183,6 +234,89 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
     el.className = 'log' + (isErr ? ' err' : '');
   }
 
+  function copyText(text) {
+    if (!text) { return; }
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast(ok ? '已复制' : '复制失败，请长按文字手动复制');
+      } catch (e) {
+        toast('复制失败，请长按文字手动复制');
+      }
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { toast('已复制'); }, fallback);
+      } else {
+        fallback();
+      }
+    } catch (e) { fallback(); }
+  }
+
+  function applyConn(d) {
+    var adbEl = $('connAdb');
+    if (d.PHONE_ADB_ADDR) {
+      adbEl.textContent = d.PHONE_ADB_ADDR;
+      adbEl.className = 'conn-val mono';
+    } else if (d.PHONE_IP) {
+      adbEl.textContent = 'IP ' + d.PHONE_IP + ' · 端口 ' + (d.PORT || '5555');
+      adbEl.className = 'conn-val mono';
+    } else {
+      adbEl.textContent = '未获取到 Wi-Fi IP（请先连上 Wi-Fi 后刷新）';
+      adbEl.className = 'conn-val empty';
+    }
+
+    var pcIp = d.PC_IP || '';
+    var ftpPort = d.FTP_PORT || '';
+    var ftpEl = $('connFtp');
+    if (pcIp && ftpPort) {
+      ftpEl.textContent = 'ftp://' + pcIp + ':' + ftpPort;
+      ftpEl.className = 'conn-val mono';
+    } else {
+      ftpEl.textContent = '电脑端未同步';
+      ftpEl.className = 'conn-val empty';
+    }
+
+    var userEl = $('connUser');
+    if (d.FTP_USER) {
+      userEl.textContent = d.FTP_USER;
+      userEl.className = 'conn-val mono';
+    } else {
+      userEl.textContent = '电脑端未同步';
+      userEl.className = 'conn-val empty';
+    }
+
+    var passEl = $('connPass');
+    if (pcIp && d.FTP_PASSWORD) {
+      passEl.textContent = d.FTP_PASSWORD;
+      passEl.className = 'conn-val pass mono';
+    } else if (pcIp) {
+      passEl.textContent = '无密码（留空）';
+      passEl.className = 'conn-val empty';
+    } else {
+      passEl.textContent = '电脑端未同步';
+      passEl.className = 'conn-val empty';
+    }
+
+    $('connUpdated').textContent = d.PC_INFO_UPDATED ? ('同步于 ' + d.PC_INFO_UPDATED) : '';
+    var tip = $('connTip');
+    if (!pcIp) {
+      tip.textContent = '还没收到电脑端的连接信息：在电脑上运行 4-重启服务.bat 后再点刷新即可同步。';
+      tip.className = 'conn-tip warn2';
+    } else {
+      tip.textContent = '手机与电脑需在同一个 Wi-Fi / 局域网内；连接信息由电脑端同步，仅保存在手机模块目录。';
+      tip.className = 'conn-tip';
+    }
+  }
+
   function applyState() {
     var title = $('stateTitle');
     var desc = $('stateDesc');
@@ -235,9 +369,11 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
       state.watchdog = d.WATCHDOG === '1';
       state.watchdogPid = d.WATCHDOG_PID || '';
       state.portOpen = d.PORT_OPEN === '1';
+      $('stPortNum').textContent = d.PORT || '5555';
       $('stAndroid').textContent = d.ANDROID_RELEASE ? ('Android ' + d.ANDROID_RELEASE) : '-';
       $('stSdk').textContent = d.ANDROID_SDK ? ('SDK ' + d.ANDROID_SDK) : '-';
       $('stVersion').textContent = d.MODULE_VERSION || '-';
+      applyConn(d);
       applyState();
       if (showLog) {
         setLog(state.disabled
@@ -279,6 +415,18 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
   }
 
   function init() {
+    var copyBtns = document.querySelectorAll('.copy-btn');
+    for (var i = 0; i < copyBtns.length; i++) {
+      copyBtns[i].addEventListener('click', function () {
+        var id = this.getAttribute('data-copy');
+        var el = id ? $(id) : null;
+        if (!el || el.className.indexOf('empty') >= 0 || el.textContent.indexOf('读取中') >= 0) {
+          toast('暂无可复制的内容');
+          return;
+        }
+        copyText(el.textContent.trim());
+      });
+    }
     if (!bridge()) {
       $('bridgeWarn').style.display = 'block';
       $('stateTitle').textContent = '等待 WebUI 接口';

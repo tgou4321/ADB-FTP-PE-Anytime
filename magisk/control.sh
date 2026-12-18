@@ -73,6 +73,46 @@ do_off() {
   fi
 }
 
+phone_ip() {
+  # 注意：Android 7.x 的 root shell 里没有 awk，这里全部用纯 sh + grep/cut 解析
+  ipv4=""
+  if command -v ip >/dev/null 2>&1; then
+    set -- $(ip -4 addr show wlan0 2>/dev/null | grep 'inet ' | head -n 1)
+    if [ "$1" = "inet" ] && [ -n "$2" ]; then
+      ipv4=${2%%/*}
+    fi
+  fi
+  if [ -z "$ipv4" ] && command -v ifconfig >/dev/null 2>&1; then
+    want=""
+    for tok in $(ifconfig wlan0 2>/dev/null); do
+      case "$tok" in
+        addr:*) ipv4=${tok#addr:}; break ;;
+        inet) want=1 ;;
+        *)
+          if [ -n "$want" ]; then ipv4=${tok%%/*}; break; fi
+          ;;
+      esac
+    done
+  fi
+  if [ -z "$ipv4" ]; then
+    set -- $(ip -4 route get 8.8.8.8 2>/dev/null)
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "src" ] && [ -n "$2" ]; then ipv4=$2; break; fi
+      shift
+    done
+  fi
+  if [ -z "$ipv4" ]; then
+    ipv4=$(getprop dhcp.wlan0.ipaddress 2>/dev/null | tr -d '\r\n')
+  fi
+  echo "$ipv4" | tr -d ' \r\n'
+}
+
+pc_info() {
+  # 读取电脑端同步过来的连接信息（pc_info.ini），不存在则返回空
+  [ -f "$MODDIR/pc_info.ini" ] || return 0
+  grep -m1 "^$1=" "$MODDIR/pc_info.ini" 2>/dev/null | tr -d '\r' | cut -d= -f2-
+}
+
 do_status() {
   echo "PORT=$PORT"
   if port_open; then echo "PORT_OPEN=1"; else echo "PORT_OPEN=0"; fi
@@ -90,6 +130,14 @@ do_status() {
   echo "ANDROID_SDK=$(getprop ro.build.version.sdk)"
   ver=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2-)
   echo "MODULE_VERSION=$ver"
+  pip=$(phone_ip)
+  echo "PHONE_IP=$pip"
+  if [ -n "$pip" ]; then echo "PHONE_ADB_ADDR=$pip:$PORT"; else echo "PHONE_ADB_ADDR="; fi
+  echo "PC_IP=$(pc_info PC_IP)"
+  echo "FTP_PORT=$(pc_info FTP_PORT)"
+  echo "FTP_USER=$(pc_info FTP_USER)"
+  echo "FTP_PASSWORD=$(pc_info FTP_PASSWORD)"
+  echo "PC_INFO_UPDATED=$(pc_info UPDATED)"
 }
 
 case "$1" in

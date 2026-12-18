@@ -13,7 +13,7 @@
 - **电脑访问手机**：通过 ADB（无线调试 / USB）把安卓设备挂载为 Windows 本地盘符，在资源管理器“此电脑”里显示为“设备名 (盘符:)”，可直接读写手机存储。
 - **手机访问电脑**：电脑端内置 FTP 服务器，手机用 MT 管理器添加 FTP 即可读写电脑共享目录；共享入口按电脑现有磁盘 C/D/E/G/I 自动创建。
 - **单进程守护**：C++ 守护程序 `anytime_daemon.exe` 统一负责设备发现、连接、多设备挂载、FTP 与状态记录；每台手机由独立的 `AdbDrive.exe`（WinFsp 虚拟盘）挂载，无常驻 Python / wscript 外壳
-- **手机端可选增强**：Magisk 模块让网络 ADB 端口常驻并提供 WebUI 开关；无 root 设备可使用基于 Shizuku 的守护 APP（Android 7.1+）
+- **手机端可选增强**：Magisk 模块让网络 ADB 端口常驻并提供 WebUI 开关（WebUI 内可直接查看手机无线调试地址、电脑 FTP 地址 / 用户名 / 密码并一键复制）；无 root 设备可使用基于 Shizuku 的守护 APP（Android 7.1+）；另附轻量 WebUI 宿主 APK（minSdk 21），Android 7.x 旧设备也能打开模块 WebUI
 - **脚本化操作**：提供 8 个 BAT 主脚本与 8 个纯界面演示脚本
 
 ## 主要功能
@@ -22,7 +22,7 @@
 - **多设备与去重**：按硬件序列号固定盘符；重复设备按硬件序列号去重，不会重复挂载
 - **连接优先级**：同一台设备 USB 与无线同时在线时优先使用 USB；拔掉数据线后自动恢复无线连接
 - **断线重连**：设备掉线后自动卸载对应盘符，重新出现后自动恢复原盘符。
-- **手机存储推送**：运行 `0-一键使用.bat` 或 `4-重启服务.bat` 时，会把守护 APK 与 Magisk 模块 zip 放到在线手机的 `/storage/emulated/0/ADB-FTP PE Anytime/`，只放置不自动安装，按需选择安装或刷入
+- **手机存储推送**：运行 `0-一键使用.bat` 或 `4-重启服务.bat` 时，会把守护 APK、Magisk 模块 zip 与 WebUI 宿主 APK 放到在线手机的 `/storage/emulated/0/ADB-FTP PE Anytime/`，只放置不自动安装，按需选择安装或刷入；同时把电脑端连接信息（电脑 IP / FTP 端口 / 用户名 / 密码）同步进模块目录的 `pc_info.ini`（仅 root 可读），供模块 WebUI 的「连接信息」卡片显示
 - **开机守护**：计划任务 `ADB-FTP PE Anytime - Daemon` 在用户登录后自动启动，并每分钟检查守护状态
 - **独立的一键备份 / 一键卸载**：备份只打包不中断服务；卸载只停止服务、移除任务并卸载本项目安装的 WinFsp 驱动来恢复安装前环境，**不会删除项目文件和配置**；以后运行 0 即可重新安装驱动恢复使用
 
@@ -49,7 +49,7 @@
 - 不包含 `config.ini`、`data/`、`logs/`、`电脑端/` 等本机配置和运行时文件。
 - 不包含 `tools/`、`bin/`、`legacy_backup/` 等成品、第三方二进制和旧归档。
 - **完整可运行包**（含 ADB platform-tools、便携 .NET 运行时、WinFsp 安装包、AdbDrive、预编译守护程序、APK 与 Magisk 模块 zip）请从本仓库的 **Releases** 下载，例如 `ADB-FTP PE Anytime_v2.0.0.zip`。
-- 仓库内含：`src/daemon/`（C++ 守护源码）、`android-app/`（Shizuku 守护 APP 源码）、`magisk/`（Magisk 模块源码）、`scripts/`（辅助脚本）、根目录 8 个 BAT 主脚本、`演示脚本/` 下的 8 个纯界面演示脚本，以及使用说明与第三方组件许可说明。
+- 仓库内含：`src/daemon/`（C++ 守护源码）、`android-app/`（Shizuku 守护 APP 源码）、`magisk/`（Magisk 模块源码，v2.1.0 起含连接信息 WebUI）、`webui-host/`（轻量 WebUI 宿主源码与 APK，Android 5.0+）、`scripts/`（辅助脚本）、根目录 8 个 BAT 主脚本、`演示脚本/` 下的 8 个纯界面演示脚本，以及使用说明与第三方组件许可说明。
 
 ## 快速开始（使用完整发布包）
 
@@ -69,7 +69,8 @@
    - **手机看电脑**：MT 管理器 → 添加 FTP → 地址 `ftp://电脑局域网IP:2121/`，用户名默认 `anytime`，密码按初始化时设置的填写。
 5. 可选安装手机端增强（不影响当前挂载，按需选择）：
    - 守护 APP：在手机打开 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP PE Anytime_by土狗.apk` 安装；需先安装 Shizuku，并在首次弹窗点“允许”。
-   - Magisk 模块：在 Magisk 中刷入 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP PE Anytime_Magisk_by土狗.zip`；重启后可在模块 WebUI 中开关无线 ADB，关闭后守护进程停止，不占后台资源。
+   - Magisk 模块：在 Magisk 中刷入 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP PE Anytime_Magisk_by土狗.zip`；重启后可在模块 WebUI 中开关无线 ADB，关闭后守护进程停止，不占后台资源。WebUI 的「连接信息」卡片会显示手机无线调试地址（`手机IP:5555`）和电脑端 `ftp://电脑IP:端口`、用户名、密码，并支持一键复制。
+   - WebUI 宿主：Android 8.0+ 可用 KsuWebUI / MMRL 等宿主打开模块页面；Android 7.x 等旧设备可安装 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP WebUI_by土狗.apk`（约 21 KB，minSdk 21，仓库 `webui-host/` 内有源码），首次使用在 Magisk 里允许 root，打开后会列出系统里所有带 WebUI 的模块并显示页面。
 
 ## 脚本说明
 
@@ -110,7 +111,8 @@
   - Android 7–10 一般需要 USB 执行 `adb tcpip 5555`，或通过 Magisk 模块 / Shizuku 守护 APP 让网络 ADB 端口常驻；
   - 安卓守护 APP 最低要求 Android 7.1（minSdk 25），Android 7.0 暂不支持；
   - 已在 Android 7.1.2（Magisk 25.2）与 Android 16 设备上实机验证；Android 17 按通用逻辑适配，尚未实机测试。
-- **Magisk 模块**：需要 Magisk 或兼容 Magisk 模块脚本与 `resetprop` 的管理器；不同厂商的 adbd、SELinux 与属性权限可能影响 5555 端口常驻，不能保证每台设备都稳定后台运行。
+- **Magisk 模块**：需要 Magisk 或兼容 Magisk 模块脚本与 `resetprop` 的管理器；不同厂商的 adbd、SELinux 与属性权限可能影响 5555 端口常驻，不能保证每台设备都稳定后台运行。已在 Android 7.1.2 + Magisk 25.2 实机验证（v2.1.0）。
+- **WebUI 宿主（webui-host）**：minSdk 21（Android 5.0+ 可安装）；自动扫描 `/data/adb/modules/*/webroot/index.html`（跳过已禁用模块），复制整个 `webroot` 目录后加载，支持单文件与多文件页面；提供 `window.ksu.exec(cmd, 回调名)` 与 `window.ksu.toast(msg)`，可开关本项目模块及大多数使用 `ksu.exec` 的简单模块 WebUI；不实现 KernelSU 的全部扩展 JS API（如 `moduleInfo`、`fullScreen` 等）。
 - **厂商差异**：个别系统会限制无线 ADB、USB 调试授权或后台自启，属于系统限制，无法保证所有设备完全一致。
 
 ## 目录结构
@@ -132,7 +134,8 @@ ADB-FTP-PE-Anytime/
 ├─ LICENSE
 ├─ src/daemon/          C++ 守护与控制程序源码
 ├─ android-app/         Shizuku 守护 APP 源码（包名 com.tugou.adbfp）
-├─ magisk/              Magisk 模块源码（含 WebUI）
+├─ magisk/              Magisk 模块源码（含连接信息 WebUI）
+├─ webui-host/          轻量 WebUI 宿主源码与 APK（Android 5.0+ / minSdk 21）
 ├─ scripts/             PowerShell 辅助脚本
 ├─ 演示脚本/            8 个纯界面演示脚本
 └─ 说明/                项目介绍与兼容性说明
@@ -142,7 +145,8 @@ ADB-FTP-PE-Anytime/
 
 - **Windows 守护程序**：源码在 `src/daemon/`（Win32 / C++，负责设备发现、ADB 挂载管理、FTP 服务与状态记录）；预编译的 `bin\anytime_daemon.exe` 和 `bin\anytime_ctl.exe` 随完整发布包提供。
 - **安卓守护 APP**：源码在 `android-app/`，使用 Android SDK + Gradle 构建，包名 `com.tugou.adbfp`；签名密钥与构建环境请自行配置，**不要把签名密钥或 `local.properties` 上传到仓库**。
-- **Magisk 模块**：源码在 `magisk/`，包含 `module.prop`、`service.sh`、`watchdog.sh`、`uninstall.sh` 与 `webroot/index.html`，可直接打包为 Magisk 模块 zip。
+- **Magisk 模块**：源码在 `magisk/`，包含 `module.prop`、`service.sh`、`control.sh`、`watchdog.sh`、`uninstall.sh` 与 `webroot/index.html`，可直接打包为 Magisk 模块 zip。`control.sh status` 会额外输出 `PHONE_IP` / `PHONE_ADB_ADDR` 以及从模块目录 `pc_info.ini` 读取的 `PC_IP` / `FTP_PORT` / `FTP_USER` / `FTP_PASSWORD` / `PC_INFO_UPDATED`。
+- **WebUI 宿主**：源码在 `webui-host/src/`（纯 Android SDK，无第三方依赖），包名 `com.tugou.webui`，minSdk 21 / targetSdk 25；用 aapt2 + javac + d8 + zipalign + apksigner 构建，APK 为 `webui-host/ADB-FTP WebUI_by土狗.apk`。
 - **脚本**：根目录 BAT 与 `scripts/` 下的 PowerShell 脚本均为可读文本，可按需修改端口、路径或提示语。
 
 ## 安全提醒
