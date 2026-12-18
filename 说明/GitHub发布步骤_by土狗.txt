@@ -1,0 +1,91 @@
+============================================================
+  ADB-FTP PE Anytime - 发布到 GitHub 的步骤（by土狗）
+============================================================
+
+一、发布前确认（已完成）
+
+1. 包名已从 com.tugou.k70bridge 改为 com.tugou.adbfp
+2. 版本号统一为 2.0.0：Magisk 模块 v2.0.0、APK versionName 2.0.0、Release 包名 v2.0.0
+3. 两个压缩包内都不含 config.ini、data、logs、电脑端目录，也不含真实内网 IP、密码、设备序列号
+4. 演示脚本里只有 192.168.1.100 这类占位地址
+
+需要你自己补的一步：
+tools\apk 里的预编译 APK 仍是旧包名（com.tugou.k70bridge）。
+用 Android Studio 打开 android-app 目录重新构建一次，
+把新 APK 覆盖到 tools\apk\ADB-FTP PE Anytime_by土狗.apk，
+再重新打一次 Release 包，包名才会和源码完全一致。
+
+
+二、要上传的东西
+
+1. 源码：目录 GitHub发布\ADB-FTP-PE-Anytime（56 个文件，约 100 KB）
+2. Release 附件：GitHub发布\Release附件\ADB-FTP PE Anytime_v2.0.0.zip（约 40 MB）
+
+注意：整包 I:\ADB-FTP PE Anytime.zip（约 80 MB）不要上传，
+里面有 config.ini 明文密码、内网 IP、序列号和运行日志。
+
+
+三、网页上传步骤（不需要装 Git）
+
+第 1 步 建仓库
+  1) 打开 https://github.com/new
+  2) Repository name 填 ADB-FTP-PE-Anytime
+  3) 选择 Public 或 Private
+  4) 不要勾选 Add a README、.gitignore、license（文件已经有了）
+  5) 点 Create repository
+
+第 2 步 上传源码
+  1) 在新仓库页面点 uploading an existing file
+  2) 把 GitHub发布\ADB-FTP-PE-Anytime 里的所有文件和文件夹拖进上传区域
+     Windows 资源管理器里按 Ctrl+A 全选，注意包含隐藏的 .gitignore
+  3) 提交信息填：初始提交：ADB-FTP PE Anytime v2.0.0
+  4) 点 Commit changes
+  说明：网页一次最多传 100 个文件、单个文件不超过 25 MB，
+  源码只有 56 个文件约 100 KB，一次就能传完。
+
+第 3 步 建 Release 并传附件
+  1) 仓库右侧点 Releases → Create a new release
+  2) Tag 填 v2.0.0，Target 选 main
+  3) Release title 填 ADB-FTP PE Anytime v2.0.0
+  4) 描述可以从 README 的「主要功能」里摘几段
+  5) 把 ADB-FTP PE Anytime_v2.0.0.zip 拖到 Attach binaries 区域
+     Release 附件单个上限 2 GB，40 MB 完全没问题，不要走普通文件上传
+  6) 点 Publish release
+
+第 4 步 补充仓库信息（可选但建议）
+  1) 仓库页右上角 About 旁的齿轮 → Description 填：
+     把安卓设备变成 Windows 资源管理器里的可读写盘符，同时用 FTP 让手机读写电脑共享目录
+  2) Topics 建议填：android adb ftp winfsp magisk shizuku windows
+  3) 勾选 Releases 和 License 展示
+
+第 5 步 截图（建议补）
+  README 目前没有图片。可在仓库里新建 docs 目录，放 2 到 3 张：
+  1) 资源管理器「此电脑」里显示「设备名 (盘符:)」的截图
+  2) Magisk 模块 WebUI 开关页面截图
+  3) 0-一键使用.bat 的运行界面截图
+  然后在 README 顶部用 Markdown 引用：
+  ![盘符效果](docs/drive.png)
+
+
+四、如果以后想用 Git 命令推送
+
+1. 装 Git for Windows（或用便携版）
+2. 在 GitHub发布\ADB-FTP-PE-Anytime 目录里执行：
+   git init
+   git add .
+   git commit -m "ADB-FTP PE Anytime v2.0.0"
+   git branch -M main
+   git remote add origin https://github.com/你的用户名/ADB-FTP-PE-Anytime.git
+   git push -u origin main
+3. 认证用 Personal Access Token 当密码，不要用账号密码
+4. 推送前再确认 .gitignore 已生效：config.ini、data、logs、tools、bin 都不该进仓库
+
+
+五、发布后检查清单
+
+  [ ] 仓库首页能看到 README 渲染正常，中文不乱码
+  [ ] LICENSE 显示 MIT
+  [ ] Releases 里有 v2.0.0 和 40 MB 附件
+  [ ] 仓库里搜不到 114514、192.168.2.x、c29dee41、DB5627F4
+  [ ] 仓库里没有 config.ini、data、logs、tools、bin
+  [ ] About 里的描述和 Topics 已填
