@@ -1,0 +1,28 @@
+# 本机配置与运行时数据
+config.ini
+data/
+logs/
+电脑端/
+ADB-FTP PE Anytime_备份/
+备份/
+
+# 大型第三方组件与编译成品（请通过 Releases 提供）
+tools/
+bin/
+legacy_backup/
+*.zip
+*.msi
+*.exe
+*.dll
+*.log
+
+# Android 构建产物
+android-app/.gradle/
+android-app/**/build/
+android-app/local.properties
+
+# 系统与编辑器文件
+Thumbs.db
+desktop.ini
+.DS_Store
+*.swp
