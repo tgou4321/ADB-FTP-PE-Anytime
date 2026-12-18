@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ADB-FTP PE Anytime</title>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; padding: 0; background: #0e1117; color: #eef2f8; font-family: system-ui, -apple-system, "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif; }
+body { min-height: 100vh; background-color: #0e1117; }
+.wrap { max-width: 560px; margin: 0 auto; padding: 18px 14px 26px; }
+header { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between; margin-bottom: 14px; }
+.brand h1 { margin: 0; font-size: 20px; letter-spacing: .2px; }
+.brand p { margin: 4px 0 0; color: #8d99ae; font-size: 12px; }
+.badge { border: 1px solid #283142; background: rgba(255,255,255,.03); color: #8d99ae; padding: 5px 9px; border-radius: 999px; font-size: 11px; white-space: nowrap; }
+.card { background-color: #161b24; border: 1px solid #283142; border-radius: 15px; padding: 15px; margin-bottom: 10px; }
+.warn-box { display: none; border: 1px solid rgba(240,179,90,.4); background-color: rgba(240,179,90,.09); color: #ffd89e; border-radius: 12px; padding: 10px 12px; font-size: 12px; line-height: 1.6; margin-bottom: 10px; }
+.hero-top { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: start; -webkit-align-items: flex-start; align-items: flex-start; -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between; }
+.eyebrow { color: #8d99ae; font-size: 11px; letter-spacing: 1.4px; margin-bottom: 6px; }
+.state-title { font-size: 24px; font-weight: 700; line-height: 1.25; }
+.state-desc { color: #8d99ae; font-size: 12.5px; margin-top: 6px; line-height: 1.55; }
+.dot { width: 18px; height: 18px; border-radius: 50%; margin-top: 4px; margin-left: 10px; -webkit-flex: 0 0 auto; flex: 0 0 auto; background-color: #4a5568; }
+.dot.on { background-color: #33d69f; }
+.dot.off { background-color: #6b7280; }
+.dot.warn { background-color: #f0b35a; }
+.actions { display: -webkit-box; display: -webkit-flex; display: flex; margin-top: 14px; margin-left: -5px; margin-right: -5px; }
+.actions .btn { margin-left: 5px; margin-right: 5px; }
+.btn { -webkit-box-flex: 1; -webkit-flex: 1 1 0; flex: 1 1 0; border: 0; border-radius: 11px; padding: 12px 10px; font-size: 14px; font-weight: 600; color: #07110c; background-color: #33d69f; }
+.btn:active { opacity: .82; }
+.btn:disabled { opacity: .45; }
+.btn.danger { color: #21060a; background-color: #ff5f6d; }
+.btn.ghost { -webkit-box-flex: 0; -webkit-flex: 0 0 auto; flex: 0 0 auto; padding-left: 15px; padding-right: 15px; color: #eef2f8; background-color: #1c2330; border: 1px solid #283142; }
+.stats { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-flex-wrap: wrap; flex-wrap: wrap; -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between; margin-bottom: 0; }
+.stat { width: 48.5%; padding: 12px 13px; border-radius: 13px; background-color: #161b24; border: 1px solid #283142; margin-bottom: 10px; }
+.stat span { display: block; color: #8d99ae; font-size: 11px; margin-bottom: 4px; }
+.stat strong { display: block; font-size: 16px; font-weight: 700; }
+.stat small { display: block; color: #8d99ae; font-size: 11px; margin-top: 3px; }
+.stat small.ok { color: #33d69f; }
+.stat small.bad { color: #8d99ae; }
+.conn-head { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between; margin-bottom: 6px; }
+.conn-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+.conn-head span { color: #8d99ae; font-size: 11px; }
+.conn-row { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between; padding: 9px 0; border-top: 1px solid #283142; }
+.conn-row.first { border-top: 0; padding-top: 3px; }
+.conn-row > div { min-width: 0; -webkit-box-flex: 1; -webkit-flex: 1 1 auto; flex: 1 1 auto; padding-right: 8px; }
+.conn-label { color: #8d99ae; font-size: 11.5px; margin-bottom: 2px; }
+.conn-val { font-size: 14.5px; font-weight: 600; word-break: break-all; }
+.conn-val.mono { font-family: Consolas, "Courier New", monospace; letter-spacing: .2px; }
+.conn-val.pass { color: #f0b35a; }
+.conn-val.empty { color: #8d99ae; font-weight: 400; font-size: 12.5px; }
+.copy-btn { -webkit-flex: 0 0 auto; flex: 0 0 auto; border: 1px solid #283142; background-color: #1c2330; color: #eef2f8; border-radius: 8px; padding: 7px 10px; font-size: 12px; }
+.copy-btn:active { opacity: .8; }
+.conn-tip { margin-top: 5px; color: #8d99ae; font-size: 11.5px; line-height: 1.6; }
+.conn-tip.warn2 { color: #ffd89e; }
+.port-row { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; margin-top: 8px; }
+.port-input { -webkit-box-flex: 1; -webkit-flex: 1 1 auto; flex: 1 1 auto; min-width: 0; border: 1px solid #283142; background-color: #0e1117; color: #eef2f8; border-radius: 9px; padding: 9px 10px; font-size: 14px; margin-right: 8px; }
+.note { color: #8d99ae; font-size: 12px; line-height: 1.7; }
+.note b { color: #ccd6e6; font-weight: 600; }
+.log { border-radius: 13px; border: 1px solid #283142; background-color: #161b24; padding: 11px 12px; color: #8d99ae; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; min-height: 40px; margin-bottom: 10px; }
+.log.err { color: #ffb4bb; border-color: rgba(255,95,109,.35); background-color: rgba(255,95,109,.07); }
+footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 14px; }
+@media (max-width: 340px) { .stat { width: 100%; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>ADB-FTP PE Anytime</h1>
+      <p>无 root 守护 APK · Shizuku · by土狗</p>
+    </div>
+    <div class="badge">APK</div>
+  </header>
+
+  <div id="warnBox" class="warn-box"></div>
+
+  <section class="card">
+    <div class="hero-top">
+      <div>
+        <div class="eyebrow">无线 ADB 开关</div>
+        <div id="stateTitle" class="state-title">读取中...</div>
+        <div id="stateDesc" class="state-desc">正在读取状态</div>
+      </div>
+      <div id="stateDot" class="dot"></div>
+    </div>
+    <div class="actions">
+      <button id="btnToggle" class="btn" disabled>读取中...</button>
+      <button id="btnRefresh" class="btn ghost" disabled>刷新</button>
+    </div>
+  </section>
+
+  <section class="stats">
+    <div class="stat"><span>无线 ADB 端口</span><strong id="stPortNum">5555</strong><small id="stPort">-</small></div>
+    <div class="stat"><span>后台守护</span><strong id="stDaemon">-</strong><small id="stDaemonDesc">-</small></div>
+    <div class="stat"><span>Shizuku</span><strong id="stShizuku">-</strong><small id="stShizukuDesc">-</small></div>
+    <div class="stat"><span>设备 Android</span><strong id="stAndroid">-</strong><small id="stSdk">-</small></div>
+  </section>
+
+  <section class="card">
+    <div class="conn-head">
+      <h2>连接信息</h2>
+      <span id="connUpdated">-</span>
+    </div>
+    <div class="conn-row first">
+      <div>
+        <div class="conn-label">手机无线调试（ADB 地址）</div>
+        <div id="connAdb" class="conn-val mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connAdb">复制</button>
+    </div>
+    <div class="conn-row">
+      <div>
+        <div class="conn-label">电脑 FTP 地址</div>
+        <div id="connFtp" class="conn-val mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connFtp">复制</button>
+    </div>
+    <div class="conn-row">
+      <div>
+        <div class="conn-label">FTP 用户名</div>
+        <div id="connUser" class="conn-val mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connUser">复制</button>
+    </div>
+    <div class="conn-row">
+      <div>
+        <div class="conn-label">FTP 密码</div>
+        <div id="connPass" class="conn-val pass mono">读取中...</div>
+      </div>
+      <button class="copy-btn" data-copy="connPass">复制</button>
+    </div>
+    <div id="connTip" class="conn-tip">电脑端运行 4-重启服务.bat 后会自动同步连接信息到本应用。</div>
+  </section>
+
+  <section class="card">
+    <div class="conn-head">
+      <h2>无线 ADB 端口</h2>
+      <span>一般不用改</span>
+    </div>
+    <div class="port-row">
+      <input id="portInput" class="port-input" type="number" inputmode="numeric" value="5555" maxlength="5">
+      <button id="btnSavePort" class="copy-btn">保存</button>
+    </div>
+    <div class="conn-tip">电脑端初始化时填写的端口要与此处一致（默认 5555）。修改后守护会自动使用新端口。</div>
+  </section>
+
+  <section class="card">
+    <div class="conn-head">
+      <h2>无 root 使用说明</h2>
+      <span>Shizuku</span>
+    </div>
+    <div class="note">
+      1. 安装并启动 <b>Shizuku</b>（Android 11+ 可用无线调试启动，首次需配对）。<br>
+      2. 回到本应用，点“请求授权”并允许（建议选始终允许）。<br>
+      3. 授权后会自动设置端口并启动后台守护；重启后先启动 Shizuku 即可自动恢复。<br>
+      说明：Shizuku 不允许应用代点授权，首次那一下“允许”必须手动点。
+    </div>
+    <div class="actions">
+      <button id="btnShizuku" class="btn ghost">打开 Shizuku</button>
+      <button id="btnAuth" class="btn ghost">请求授权</button>
+    </div>
+  </section>
+
+  <div id="log" class="log">准备就绪。</div>
+  <footer>ADB-FTP PE Anytime · by土狗</footer>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var state = null;
+  var busy = false;
+  var $ = function (id) { return document.getElementById(id); };
+
+  function hasBridge() {
+    return !!(window.ADBApp && typeof window.ADBApp.getState === 'function');
+  }
+
+  function toast(msg) {
+    try {
+      if (window.ADBApp && window.ADBApp.toast) { window.ADBApp.toast(String(msg)); return; }
+    } catch (e) {}
+    var el = $('log');
+    if (el) el.textContent = String(msg);
+  }
+
+  function setLog(msg, isErr) {
+    var el = $('log');
+    if (!el) return;
+    el.textContent = msg || '准备就绪。';
+    el.className = 'log' + (isErr ? ' err' : '');
+  }
+
+  function showWarn(msg) {
+    var el = $('warnBox');
+    if (!el) return;
+    if (msg) { el.textContent = msg; el.style.display = 'block'; }
+    else { el.textContent = ''; el.style.display = 'none'; }
+  }
+
+  function pad2(n) { return n < 10 ? ('0' + n) : String(n); }
+  function fmtTime(ms) {
+    if (!ms) return '';
+    var d = new Date(ms);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
+  function copyText(text) {
+    if (!text) return;
+    try {
+      if (window.ADBApp && window.ADBApp.copyText) {
+        window.ADBApp.copyText(String(text));
+        toast('已复制');
+        return;
+      }
+    } catch (e) {}
+    toast('复制失败，请长按文字手动复制');
+  }
+
+  function applyConn() {
+    var d = state || {};
+    var adbEl = $('connAdb');
+    if (d.phoneIp) {
+      adbEl.textContent = d.phoneIp + ':' + (d.port || 5555);
+      adbEl.className = 'conn-val mono';
+    } else {
+      adbEl.textContent = '未获取到 Wi-Fi IP（请先连上 Wi-Fi 后刷新）';
+      adbEl.className = 'conn-val empty';
+    }
+    var pcIp = d.pcIp || '';
+    var ftpPort = d.ftpPort || '';
+    var ftpEl = $('connFtp');
+    if (pcIp && ftpPort) {
+      ftpEl.textContent = 'ftp://' + pcIp + ':' + ftpPort;
+      ftpEl.className = 'conn-val mono';
+    } else {
+      ftpEl.textContent = '电脑端未同步';
+      ftpEl.className = 'conn-val empty';
+    }
+    var userEl = $('connUser');
+    if (d.ftpUser) {
+      userEl.textContent = d.ftpUser;
+      userEl.className = 'conn-val mono';
+    } else {
+      userEl.textContent = '电脑端未同步';
+      userEl.className = 'conn-val empty';
+    }
+    var passEl = $('connPass');
+    if (pcIp && d.ftpPass) {
+      passEl.textContent = d.ftpPass;
+      passEl.className = 'conn-val pass mono';
+    } else if (pcIp) {
+      passEl.textContent = '无密码（留空）';
+      passEl.className = 'conn-val empty';
+    } else {
+      passEl.textContent = '电脑端未同步';
+      passEl.className = 'conn-val empty';
+    }
+    $('connUpdated').textContent = d.pcUpdated ? ('同步于 ' + d.pcUpdated) : '';
+    var tip = $('connTip');
+    if (!pcIp) {
+      tip.textContent = '还没收到电脑端的连接信息：在电脑上运行 4-重启服务.bat 后再点刷新即可同步。';
+      tip.className = 'conn-tip warn2';
+    } else {
+      tip.textContent = '手机与电脑需在同一个 Wi-Fi / 局域网内；连接信息由电脑端同步，仅保存在本应用内。';
+      tip.className = 'conn-tip';
+    }
+  }
+
+  function applyState() {
+    var d = state || {};
+    var title = $('stateTitle');
+    var desc = $('stateDesc');
+    var dot = $('stateDot');
+    var btn = $('btnToggle');
+    var btnRefresh = $('btnRefresh');
+    dot.className = 'dot';
+
+    btn.disabled = busy || !hasBridge();
+    btnRefresh.disabled = busy || !hasBridge();
+    if (!hasBridge()) {
+      showWarn('没有检测到应用接口，请在 ADB-FTP PE Anytime 应用内打开本页面。');
+      return;
+    }
+    showWarn('');
+
+    var alive = !!d.shizukuAlive;
+    var granted = !!d.granted;
+    var running = !!d.daemonRunning;
+    var portOpen = !!d.portOpen;
+
+    if (!alive) {
+      title.textContent = '等待 Shizuku 连接';
+      desc.textContent = '请先启动 Shizuku（无线调试或 root 启动），连接后会自动请求授权并开启守护。';
+      dot.className = 'dot warn';
+      btn.textContent = '开启无线 ADB';
+      btn.className = 'btn';
+    } else if (!granted) {
+      title.textContent = '等待 Shizuku 授权';
+      desc.textContent = 'Shizuku 已连接，请在授权弹窗点“允许”（建议始终允许）。';
+      dot.className = 'dot warn';
+      btn.textContent = '请求授权';
+      btn.className = 'btn';
+    } else if (running && portOpen) {
+      title.textContent = '无线 ADB 已开启';
+      desc.textContent = '后台守护运行中（每 10 秒检查一次），端口关闭或断线会自动恢复。';
+      dot.className = 'dot on';
+      btn.textContent = '关闭无线 ADB';
+      btn.className = 'btn danger';
+    } else if (running && !portOpen) {
+      title.textContent = '无线 ADB 未监听';
+      desc.textContent = d.lastStatus ? ('守护已运行：' + d.lastStatus + '，稍后或点刷新重试。') : '守护已运行，端口暂未监听，稍后或点刷新重试。';
+      dot.className = 'dot warn';
+      btn.textContent = '关闭无线 ADB';
+      btn.className = 'btn danger';
+    } else {
+      title.textContent = '无线 ADB 已关闭';
+      desc.textContent = '守护未运行，端口未监听；点开启后通过 Shizuku 设置端口并启动守护。';
+      dot.className = 'dot off';
+      btn.textContent = '开启无线 ADB';
+      btn.className = 'btn';
+    }
+
+    $('stPortNum').textContent = String(d.port || 5555);
+    var portSmall = $('stPort');
+    if (portOpen) { portSmall.textContent = '监听中'; portSmall.className = 'ok'; }
+    else if (running) { portSmall.textContent = '未监听'; portSmall.className = 'bad'; }
+    else { portSmall.textContent = '未监听'; portSmall.className = 'bad'; }
+
+    $('stDaemon').textContent = running ? '运行中' : '未运行';
+    var dd = $('stDaemonDesc');
+    if (running && d.lastTime) { dd.textContent = '检查于 ' + fmtTime(d.lastTime); dd.className = 'ok'; }
+    else if (running) { dd.textContent = '等待首次检查'; dd.className = 'bad'; }
+    else { dd.textContent = '已停止'; dd.className = 'bad'; }
+
+    $('stShizuku').textContent = alive ? (granted ? '已授权' : '待授权') : '未连接';
+    var sd = $('stShizukuDesc');
+    if (!alive) { sd.textContent = '请先启动 Shizuku'; sd.className = 'bad'; }
+    else if (granted) { sd.textContent = '已连接并授权'; sd.className = 'ok'; }
+    else { sd.textContent = '点“请求授权”'; sd.className = 'bad'; }
+
+    $('stAndroid').textContent = 'Android ' + (d.android || '-');
+    $('stSdk').textContent = 'SDK ' + (d.sdk || '-') + ' · APP ' + (d.appVersion || '');
+
+    var input = $('portInput');
+    if (input && document.activeElement !== input) {
+      input.value = String(d.port || 5555);
+    }
+
+    applyConn();
+    if (d.lastOutput) setLog(d.lastOutput);
+    else if (d.lastStatus) setLog(d.lastStatus);
+  }
+
+  function loadState() {
+    if (!hasBridge()) { applyState(); return; }
+    try {
+      var raw = window.ADBApp.getState();
+      state = raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      state = null;
+      setLog('读取状态失败：' + e, true);
+    }
+    applyState();
+  }
+
+  function parsePort() {
+    var raw = $('portInput') ? String($('portInput').value || '').replace(/\s+/g, '') : '';
+    var p = parseInt(raw, 10);
+    if (!(p >= 1 && p <= 65535)) {
+      toast('端口必须是 1-65535 的数字');
+      return -1;
+    }
+    return p;
+  }
+
+  $('btnToggle').addEventListener('click', function () {
+    if (!hasBridge() || busy) return;
+    var d = state || {};
+    if (!d.shizukuAlive) {
+      toast('请先启动 Shizuku');
+      try { window.ADBApp.openShizuku(); } catch (e) {}
+      return;
+    }
+    if (!d.granted) {
+      try { window.ADBApp.requestShizuku(); } catch (e) {}
+      return;
+    }
+    if (d.daemonRunning) {
+      busy = true; applyState();
+      try { window.ADBApp.stopGuard(); } catch (e) { toast('操作失败：' + e); }
+      busy = false;
+      setTimeout(loadState, 600);
+    } else {
+      var p = parsePort();
+      if (p < 0) return;
+      busy = true; applyState();
+      try { window.ADBApp.startGuard(String(p)); } catch (e) { toast('启动失败：' + e); }
+      busy = false;
+      setTimeout(loadState, 600);
+    }
+  });
+
+  $('btnRefresh').addEventListener('click', function () {
+    if (!hasBridge() || busy) return;
+    busy = true; applyState();
+    try { window.ADBApp.refreshNow(); } catch (e) {}
+    busy = false;
+    toast('正在刷新');
+    setTimeout(loadState, 700);
+  });
+
+  $('btnAuth').addEventListener('click', function () {
+    if (!hasBridge()) return;
+    try { window.ADBApp.requestShizuku(); } catch (e) {}
+  });
+
+  $('btnShizuku').addEventListener('click', function () {
+    if (!hasBridge()) return;
+    try { window.ADBApp.openShizuku(); } catch (e) {}
+  });
+
+  $('btnSavePort').addEventListener('click', function () {
+    if (!hasBridge()) return;
+    var p = parsePort();
+    if (p < 0) return;
+    try {
+      var ret = window.ADBApp.savePort(String(p));
+      toast(ret || '端口已保存');
+      setTimeout(loadState, 400);
+    } catch (e) { toast('保存失败：' + e); }
+  });
+
+  var copyBtns = document.querySelectorAll('.copy-btn[data-copy]');
+  for (var i = 0; i < copyBtns.length; i++) {
+    (function (btn) {
+      btn.addEventListener('click', function () {
+        var el = $(btn.getAttribute('data-copy'));
+        if (!el) return;
+        var text = el.textContent || '';
+        if (!text || text === '电脑端未同步' || text === '读取中...' || text.indexOf('未获取到') === 0) {
+          toast('暂无可复制的内容');
+          return;
+        }
+        copyText(text);
+      });
+    })(copyBtns[i]);
+  }
+
+  window.__nativeEvent = function () { loadState(); };
+
+  loadState();
+  setInterval(loadState, 3000);
+})();
+</script>
+</body>
+</html>

@@ -58,7 +58,7 @@ magisk\               Magisk 模块源码（开机无线 ADB 5555 + 轻量守护
 tools\magisk\ADB-FTP PE Anytime_Magisk_by土狗.zip  Magisk 模块 v2.1.0（Android 7.1 到 17+ 都会自动推到手机存储，按需刷入）
 tools\webui\ADB-FTP WebUI_by土狗.apk  WebUI 宿主 APK（Android 5.0+ / minSdk 21，旧设备打开模块 WebUI 用）
 android-app\          安卓守护 APP 源码（Shizuku 守护，by土狗）
-tools\apk\ADB-FTP PE Anytime_by土狗.apk  守护 APP v2.0.0（Android 7.1+ / minSdk 25，已适配 Android 16 与 Android 7.1.2 设备）
+tools\apk\ADB-FTP PE Anytime_by土狗.apk  守护 APP v2.1.0（Android 7.1+ / minSdk 25，内置同款轻量前端界面）
 说明\项目介绍_by土狗.txt 项目介绍与各组件兼容性说明
 演示脚本\             8 个主 BAT 的纯界面演示脚本（不改系统、不调用服务/ADB、不写配置；窗口内不显示“演示”字样）
 说明：各 BAT 脚本使用黑底绿字（color 0A），每条提示语句末尾带“喵~”；相邻文字输出之间至少留 1 行空行（设备列表表格保持紧凑对齐）。
@@ -83,10 +83,15 @@ legacy_backup\        旧版本归档（源码仓库不包含）
   不安装不影响现有挂载。模块刷入后开机自动开启 5555 并带轻量守护进程，
   可在 Magisk 模块的 WebUI 中直接开启/关闭无线 ADB，关闭后守护进程停止，不占后台资源。
   WebUI 的「连接信息」卡片会显示手机无线调试地址（手机IP:5555）、电脑 FTP 地址、用户名和密码并支持一键复制；
-  电脑端连接信息由推送脚本自动写入模块目录的 pc_info.ini（仅 root 可读，不经过手机存储）。
+  电脑端连接信息由推送脚本自动写入模块目录的 pc_info.ini（仅 root 可读，不经过手机存储）；
+  如果手机装了无 root 守护 APK（包名 com.tugou.adbfp），推送脚本还会用显式广播把同一份连接信息安全地同步进
+  APP 私有配置（不写手机存储明文），打开 APP 或点“刷新”即可看到。
   Android 8.0+ 可用 KsuWebUI / MMRL 打开 WebUI；Android 7.x 等旧设备安装 ADB-FTP WebUI 宿主 APK 即可打开。
-- 守护 APK：通过 Shizuku 授权后每 10 秒守护一次网络 ADB 端口（默认 5555），
+- 守护 APK（v2.1.0）：通过 Shizuku 授权后每 10 秒守护一次网络 ADB 端口（默认 5555），
   Shizuku 重连时立即检查；首次授权仍需在手机弹窗点“允许”。
+  内置和模块 WebUI 同风格的本地前端：显示 Shizuku / 后台守护 / 端口状态、本机 Android 版本、
+  手机无线调试地址（IP:端口）、电脑 FTP 地址 / 用户名 / 密码（均可一键复制），还能在面板里修改并保存无线 ADB 端口；
+  纯本地 HTML，无外网依赖，已避开旧版 WebView 不支持的 CSS 语法，Android 7.1.2 上界面显示正常。
 - 固定盘符：按硬件序列号固定分配，IP/无线调试端口变化后仍用原盘符。
 - 连接优先：同一台设备 USB 与无线同时在线时优先 USB；拔掉 USB 后自动恢复无线挂载。
 - 断线重连：设备掉线自动卸载对应盘符，并自动重连（保存地址、mDNS、局域网扫描）；

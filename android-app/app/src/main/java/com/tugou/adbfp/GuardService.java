@@ -22,7 +22,7 @@ import rikka.shizuku.Shizuku;
  * Shizuku 重连（例如无线调试重新开启）时会立刻触发一次检测，不用等 10 秒周期。
  */
 public class GuardService extends Service {
-    public static final String CHANNEL_ID = "k70_guard";
+    public static final String CHANNEL_ID = "adbfp_guard";
     public static final int NOTIFICATION_ID = 1001;
     public static final String ACTION_START = "com.tugou.adbfp.action.START";
     public static final String ACTION_STOP = "com.tugou.adbfp.action.STOP";
@@ -50,6 +50,9 @@ public class GuardService extends Service {
             new Shizuku.OnBinderDeadListener() {
                 @Override
                 public void onBinderDead() {
+                    if (prefs != null) {
+                        prefs.edit().putBoolean("last_port_open", false).apply();
+                    }
                     updateStatus("Shizuku 已断开：等待重新启动无线调试后自动恢复");
                 }
             };
@@ -80,33 +83,59 @@ public class GuardService extends Service {
         if (!running) {
             running = true;
             scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "k70-guard");
+                Thread t = new Thread(r, "adbfp-guard");
                 t.setDaemon(true);
                 return t;
             });
             scheduler.scheduleWithFixedDelay(this::tick, 0, 10, TimeUnit.SECONDS);
         } else {
-            scheduler.execute(this::tick);
+            try {
+                scheduler.execute(this::tick);
+            } catch (Throwable ignored) {
+            }
         }
         return START_STICKY;
+    }
+
+    private static String valueOf(String output, String key) {
+        if (output == null) return "";
+        String prefix = key + "=";
+        String[] lines = output.split("\\r?\\n");
+        for (String line : lines) {
+            if (line.startsWith(prefix)) {
+                return line.substring(prefix.length()).trim();
+            }
+        }
+        return "";
     }
 
     private void tick() {
         try {
             int port = prefs.getInt("port", 5555);
             if (!ShizukuRunner.isBinderAlive()) {
+                prefs.edit().putBoolean("last_port_open", false).apply();
                 updateStatus("等待 Shizuku 连接：启动无线调试后自动恢复");
                 return;
             }
             if (!ShizukuRunner.hasPermission()) {
+                prefs.edit().putBoolean("last_port_open", false).apply();
                 updateStatus("等待 Shizuku 授权：请打开 APP 允许一次（建议始终允许）");
                 return;
             }
             ShizukuRunner.Result result = ShizukuRunner.applyPort(port);
-            String status = "端口 " + port + " 已同步"
-                    + (result.ok() ? "" : "（部分命令返回 " + result.exitCode + "）");
+            String output = result.output;
+            String openText = valueOf(output, "PORT_OPEN");
+            boolean portOpen = "1".equals(openText);
+            String adbEnabled = valueOf(output, "ADB_ENABLED");
+            String status = portOpen
+                    ? ("端口 " + port + " 已监听")
+                    : ("端口 " + port + " 未监听"
+                    + (result.ok() ? "（稍后重试）" : "（返回 " + result.exitCode + "）"));
             prefs.edit()
-                    .putString("last_output", result.output)
+                    .putString("last_output", output)
+                    .putString("last_status", status)
+                    .putString("last_adb_enabled", adbEnabled)
+                    .putBoolean("last_port_open", portOpen)
                     .putLong("last_time", System.currentTimeMillis())
                     .apply();
             updateStatus(status);
@@ -118,7 +147,12 @@ public class GuardService extends Service {
     private synchronized void updateStatus(String status) {
         if (status.equals(lastStatus)) return;
         lastStatus = status;
-        prefs.edit().putString("last_status", status).apply();
+        if (prefs != null) {
+            prefs.edit()
+                    .putString("last_status", status)
+                    .putLong("last_time", System.currentTimeMillis())
+                    .apply();
+        }
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(NOTIFICATION_ID, buildNotification(status));
@@ -165,7 +199,10 @@ public class GuardService extends Service {
             scheduler = null;
         }
         if (prefs != null) {
-            prefs.edit().putBoolean("daemon_running", false).apply();
+            prefs.edit()
+                    .putBoolean("daemon_running", false)
+                    .putBoolean("last_port_open", false)
+                    .apply();
         }
         stopForeground(STOP_FOREGROUND_REMOVE);
     }

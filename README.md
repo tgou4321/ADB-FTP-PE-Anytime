@@ -13,7 +13,7 @@
 - **电脑访问手机**：通过 ADB（无线调试 / USB）把安卓设备挂载为 Windows 本地盘符，在资源管理器“此电脑”里显示为“设备名 (盘符:)”，可直接读写手机存储。
 - **手机访问电脑**：电脑端内置 FTP 服务器，手机用 MT 管理器添加 FTP 即可读写电脑共享目录；共享入口按电脑现有磁盘 C/D/E/G/I 自动创建。
 - **单进程守护**：C++ 守护程序 `anytime_daemon.exe` 统一负责设备发现、连接、多设备挂载、FTP 与状态记录；每台手机由独立的 `AdbDrive.exe`（WinFsp 虚拟盘）挂载，无常驻 Python / wscript 外壳
-- **手机端可选增强**：Magisk 模块让网络 ADB 端口常驻并提供 WebUI 开关（WebUI 内可直接查看手机无线调试地址、电脑 FTP 地址 / 用户名 / 密码并一键复制）；无 root 设备可使用基于 Shizuku 的守护 APP（Android 7.1+）；另附轻量 WebUI 宿主 APK（minSdk 21），Android 7.x 旧设备也能打开模块 WebUI
+- **手机端可选增强**：Magisk 模块让网络 ADB 端口常驻并提供 WebUI 开关（WebUI 内可直接查看手机无线调试地址、电脑 FTP 地址 / 用户名 / 密码并一键复制）；无 root 设备可使用基于 Shizuku 的守护 APP（Android 7.1+），v2.1.0 起内置同款轻量本地前端，可看状态 / 连接信息 / 改端口；另附轻量 WebUI 宿主 APK（minSdk 21），Android 7.x 旧设备也能打开模块 WebUI
 - **脚本化操作**：提供 8 个 BAT 主脚本与 8 个纯界面演示脚本
 
 ## 主要功能
@@ -22,7 +22,7 @@
 - **多设备与去重**：按硬件序列号固定盘符；重复设备按硬件序列号去重，不会重复挂载
 - **连接优先级**：同一台设备 USB 与无线同时在线时优先使用 USB；拔掉数据线后自动恢复无线连接
 - **断线重连**：设备掉线后自动卸载对应盘符，重新出现后自动恢复原盘符。
-- **手机存储推送**：运行 `0-一键使用.bat` 或 `4-重启服务.bat` 时，会把守护 APK、Magisk 模块 zip 与 WebUI 宿主 APK 放到在线手机的 `/storage/emulated/0/ADB-FTP PE Anytime/`，只放置不自动安装，按需选择安装或刷入；同时把电脑端连接信息（电脑 IP / FTP 端口 / 用户名 / 密码）同步进模块目录的 `pc_info.ini`（仅 root 可读），供模块 WebUI 的「连接信息」卡片显示
+- **手机存储推送**：运行 `0-一键使用.bat` 或 `4-重启服务.bat` 时，会把守护 APK、Magisk 模块 zip 与 WebUI 宿主 APK 放到在线手机的 `/storage/emulated/0/ADB-FTP PE Anytime/`，只放置不自动安装，按需选择安装或刷入；同时把电脑端连接信息（电脑 IP / FTP 端口 / 用户名 / 密码）同步进模块目录的 `pc_info.ini`（仅 root 可读），供模块 WebUI 的「连接信息」卡片显示；如果手机装了无 root 守护 APK（`com.tugou.adbfp`），还会通过显式广播同步进 APP 私有配置（不写手机存储明文），打开 APP 即可查看并复制
 - **开机守护**：计划任务 `ADB-FTP PE Anytime - Daemon` 在用户登录后自动启动，并每分钟检查守护状态
 - **独立的一键备份 / 一键卸载**：备份只打包不中断服务；卸载只停止服务、移除任务并卸载本项目安装的 WinFsp 驱动来恢复安装前环境，**不会删除项目文件和配置**；以后运行 0 即可重新安装驱动恢复使用
 
@@ -68,7 +68,7 @@
    - **电脑访问手机**：打开资源管理器 → “此电脑”，找到对应设备名称的盘符（如 `手机 (P:)`、`平板 (Q:)`），可直接复制、粘贴、读写手机存储。
    - **手机看电脑**：MT 管理器 → 添加 FTP → 地址 `ftp://电脑局域网IP:2121/`，用户名默认 `anytime`，密码按初始化时设置的填写。
 5. 可选安装手机端增强（不影响当前挂载，按需选择）：
-   - 守护 APP：在手机打开 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP PE Anytime_by土狗.apk` 安装；需先安装 Shizuku，并在首次弹窗点“允许”。
+   - 守护 APP：在手机打开 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP PE Anytime_by土狗.apk` 安装（v2.1.0，包名 `com.tugou.adbfp`，Android 7.1+）；需先安装 Shizuku，并在首次弹窗点“允许”。打开 APP 是同款深色卡片面板：显示 Shizuku / 守护 / 端口状态、手机无线调试地址（`手机IP:端口`）、电脑端 `ftp://电脑IP:端口`、用户名、密码（每项可一键复制），并可修改无线 ADB 端口；电脑端运行过 `0-一键使用.bat` / `4-重启服务.bat` 后连接信息会自动同步进 APP。界面为纯本地 HTML，无外网依赖，已避开旧版 WebView 不支持的 CSS 语法。
    - Magisk 模块：在 Magisk 中刷入 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP PE Anytime_Magisk_by土狗.zip`；重启后可在模块 WebUI 中开关无线 ADB，关闭后守护进程停止，不占后台资源。WebUI 的「连接信息」卡片会显示手机无线调试地址（`手机IP:5555`）和电脑端 `ftp://电脑IP:端口`、用户名、密码，并支持一键复制。
    - WebUI 宿主：Android 8.0+ 可用 KsuWebUI / MMRL 等宿主打开模块页面；Android 7.x 等旧设备可安装 `/storage/emulated/0/ADB-FTP PE Anytime/ADB-FTP WebUI_by土狗.apk`（约 21 KB，minSdk 21，仓库 `webui-host/` 内有源码），首次使用在 Magisk 里允许 root，打开后会列出系统里所有带 WebUI 的模块并显示页面。
 
@@ -171,7 +171,7 @@ ADB-FTP-PE-Anytime/
 ## 从源码 / 二次开发
 
 - **Windows 守护程序**：源码在 `src/daemon/`（Win32 / C++，负责设备发现、ADB 挂载管理、FTP 服务与状态记录）；预编译的 `bin\anytime_daemon.exe` 和 `bin\anytime_ctl.exe` 随完整发布包提供。
-- **安卓守护 APP**：源码在 `android-app/`，使用 Android SDK + Gradle 构建，包名 `com.tugou.adbfp`；签名密钥与构建环境请自行配置，**不要把签名密钥或 `local.properties` 上传到仓库**。
+- **安卓守护 APP**：源码在 `android-app/`，使用 Android SDK + Gradle 构建，包名 `com.tugou.adbfp`，v2.1.0 / versionCode 3 / minSdk 25 / targetSdk 34；前端页面在 `android-app/app/src/main/assets/index.html`（纯本地 HTML/CSS/ES5，不依赖外部资源），通过 `ADBApp` JavaScript 桥与 `MainActivity` 交互；`InfoReceiver` 接收电脑端 `com.tugou.adbfp.action.PC_INFO` 广播；签名密钥与构建环境请自行配置，**不要把签名密钥或 `local.properties` 上传到仓库**。
 - **Magisk 模块**：源码在 `magisk/`，包含 `module.prop`、`service.sh`、`control.sh`、`watchdog.sh`、`uninstall.sh` 与 `webroot/index.html`，可直接打包为 Magisk 模块 zip。`control.sh status` 会额外输出 `PHONE_IP` / `PHONE_ADB_ADDR` 以及从模块目录 `pc_info.ini` 读取的 `PC_IP` / `FTP_PORT` / `FTP_USER` / `FTP_PASSWORD` / `PC_INFO_UPDATED`。
 - **WebUI 宿主**：源码在 `webui-host/src/`（纯 Android SDK，无第三方依赖），包名 `com.tugou.webui`，minSdk 21 / targetSdk 25；用 aapt2 + javac + d8 + zipalign + apksigner 构建，APK 为 `webui-host/ADB-FTP WebUI_by土狗.apk`。
 - **脚本**：根目录 BAT 与 `scripts/` 下的 PowerShell 脚本均为可读文本，可按需修改端口、路径或提示语。

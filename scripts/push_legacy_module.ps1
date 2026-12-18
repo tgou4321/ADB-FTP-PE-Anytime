@@ -27,6 +27,11 @@ $remoteWebui = $remoteDir + '/ADB-FTP WebUI_by土狗.apk'
 # 连接信息先放 /data/local/tmp（路径无空格、不用转义引号），再由 su 复制进模块目录，全程不进手机存储
 $remoteInfo = '/data/local/tmp/adbfp_pc_info.ini'
 
+function ConvertTo-ShQuoted([string]$v) {
+    if ($null -eq $v) { $v = '' }
+    return "'" + $v.Replace("'", "'\''") + "'"
+}
+
 function Read-IniMap([string]$Path) {
     $map = @{}
     if (-not (Test-Path -LiteralPath $Path)) { return $map }
@@ -202,6 +207,30 @@ Write-Output ''
             } else {
                 Write-Output ("连接信息已传到手机，但写入模块目录失败（需要 Magisk root；刷入模块并重启后再运行一次即可）喵~")
 Write-Output ''
+            }
+        }
+    }
+    if ($pcIp) {
+        # 如果手机装了无 root 守护 APK（com.tugou.adbfp），用显式广播把连接信息同步进应用私有配置
+        $apkInstalled = $false
+        foreach ($pline in @(& $AdbPath -s $serial shell 'pm path com.tugou.adbfp' 2>$null)) {
+            if ([string]$pline -match '^package:') { $apkInstalled = $true }
+        }
+        if ($apkInstalled) {
+            # -f 0x20 = FLAG_INCLUDE_STOPPED_PACKAGES，刚安装还没打开过也能收到
+            $amCmd = 'am broadcast -f 0x20 -n com.tugou.adbfp/.InfoReceiver -a com.tugou.adbfp.action.PC_INFO' +
+                ' --es PC_IP ' + (ConvertTo-ShQuoted $pcIp) +
+                ' --es FTP_PORT ' + (ConvertTo-ShQuoted $ftpPort) +
+                ' --es FTP_USER ' + (ConvertTo-ShQuoted $ftpUser) +
+                ' --es FTP_PASSWORD ' + (ConvertTo-ShQuoted $ftpPass) +
+                ' --es UPDATED ' + (ConvertTo-ShQuoted (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+            $bOk = $false
+            foreach ($bline in @(& $AdbPath -s $serial shell $amCmd 2>$null)) {
+                if ([string]$bline -match 'Broadcast completed') { $bOk = $true }
+            }
+            if ($bOk) {
+                Write-Output ("已把连接信息同步进无 root 守护 APK：电脑 ftp://{0}:{1}（用户名 {2}，密码已同步）喵~" -f $pcIp, $ftpPort, $ftpUser)
+                Write-Output ''
             }
         }
     }
