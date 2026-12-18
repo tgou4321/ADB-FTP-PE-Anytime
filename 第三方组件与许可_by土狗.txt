@@ -1,0 +1,39 @@
+ADB-FTP PE Anytime by土狗 - 第三方组件与许可说明
+====================================================
+
+本工具包整合了以下第三方组件，版权归各自作者所有。
+本源码仓库不直接收录上述第三方二进制；完整发布包中保留未修改的第三方组件及其许可文件。
+
+1. Android platform-tools（adb.exe 等）
+   - 版权归 Google LLC 所有
+   - 许可与声明见 tools\platform-tools\NOTICE.txt、source.properties
+
+2. WinFsp
+   - 版权归 WinFsp 作者所有
+   - 安装包 tools\winfsp.msi 未修改
+   - 许可见 tools\winfsp_LICENSE.txt
+
+3. Microsoft .NET 9 Runtime（便携版）
+   - 版权归 Microsoft Corporation 所有
+   - 许可见 tools\dotnet9\LICENSE.txt、ThirdPartyNotices.txt
+
+4. AndroidFiles / AdbDrive
+   - Copyright (c) 2026 mnow.dev
+   - MIT License，见 tools\AndroidFiles\LICENSE.txt
+   - 说明：本工具包中的基础 AdbDrive.dll 把默认虚拟卷标改为「ADB-FTP P」作为兜底；
+     守护启动子进程时会在 data\drive_runtime\<硬件序列号>\ 生成独立副本，并按设备名称修改卷标
+     （用于多设备型号展示），其他功能未改动；tools\AndroidFiles\drive\AdbDrive.dll.orig 保留原版用于核对。
+
+5. Shizuku API / Provider（安卓守护 APP 使用）
+   - Copyright RikkaW，Apache License 2.0
+   - 组件：dev.rikka.shizuku:api:13.1.5、dev.rikka.shizuku:provider:13.1.5
+   - 说明：APP 通过 Shizuku 提供的 shell 权限守护网络 ADB 端口，不内置 Shizuku 管理器本体。
+
+6. 守护程序与脚本
+   - C++ 单进程守护 anytime_daemon.exe、控制程序 anytime_ctl.exe、安卓守护 APP（by土狗）
+     及 BAT/PowerShell 脚本
+   - 作者：土狗（by土狗）
+   - 仅用于个人/家庭局域网设备互通，请遵守当地法律法规。
+
+备注：旧版 Python 运行时与旧脚本已停用，源码仓库不包含旧版归档。
+安卓守护 APP 源码已恢复并整理到 android-app\，兼容 Android 7.1+，APK 位于 tools\apk\。
