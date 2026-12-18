@@ -38,6 +38,10 @@
 
 ![MT 管理器读写电脑 C 盘](docs/images/03-mt-ftp-cdrive.jpg)
 
+**演示视频（初始化配置 → 一键启动）**：完整录屏约 90 秒，从 `1-初始化配置.bat` 一路走到 `4-重启服务.bat`，双设备挂载为 `P:` / `Q:` 盘符（画面中的 FTP 密码、局域网 IP、设备序列号均已打码）。
+
+▶ [点击观看 / 下载演示视频 ADB-FTP-PE-Anytime-demo-v2.0.0.mp4（约 11 MB）](https://github.com/tgou4321/ADB-FTP-PE-Anytime/releases/download/v2.0.0/ADB-FTP-PE-Anytime-demo-v2.0.0.mp4)
+
 ## 仓库说明
 
 本仓库只包含**源代码、脚本与文档**
