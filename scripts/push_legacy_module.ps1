@@ -119,10 +119,43 @@ foreach ($line in @($devRaw)) {
     }
     if (-not $name) { $name = $serial }
 
-    & $AdbPath -s $serial shell "mkdir -p '$remoteDir'" >$null 2>$null
+    # 检测手机里是否已经存在目标文件夹：已存在则先问要不要写入（回车=写入，空格=不写入）
+    $dirCheck = ''
+    foreach ($dline in @(& $AdbPath -s $serial shell "[ -d '$remoteDir' ] && echo YES" 2>$null)) {
+        if ([string]$dline -match 'YES') { $dirCheck = 'YES' }
+    }
+    $writeToFolder = $true
+    if ($dirCheck -eq 'YES') {
+        Write-Output ("检测到手机已存在文件夹：{0}（{1}）喵~" -f $remoteDir, $name)
+        Write-Output '是否写入并覆盖里面的文件？（回车=写入，空格=不写入）喵~'
+        Write-Output ''
+        $picked = ''
+        while (-not $picked) {
+            try {
+                $key = [Console]::ReadKey($true)
+            } catch {
+                # 读不到按键（例如非交互运行）时按“不写入”处理，避免误覆盖
+                $picked = 'no'
+                break
+            }
+            if ($key.Key -eq [ConsoleKey]::Enter) { $picked = 'yes' }
+            elseif ($key.Key -eq [ConsoleKey]::Spacebar) { $picked = 'no' }
+        }
+        if ($picked -eq 'no') {
+            $writeToFolder = $false
+            Write-Output '已跳过写入手机文件夹，保留原有文件喵~'
+            Write-Output ''
+        } else {
+            Write-Output '好的，将写入并覆盖手机文件夹里的同名文件喵~'
+            Write-Output ''
+        }
+    }
+    if ($writeToFolder) {
+        & $AdbPath -s $serial shell "mkdir -p '$remoteDir'" >$null 2>$null
+    }
 
     # APK 与 Magisk 模块都推到手机存储，Android 7.1 到 Android 17+ 一视同仁；只放置不自动安装，由用户按需选择
-    if ($hasApk) {
+    if ($writeToFolder -and $hasApk) {
         & $AdbPath -s $serial push $apkFile $remoteApk >$null 2>$null
         if ($LASTEXITCODE -eq 0) {
             Write-Output ("已把守护 APK 放到手机存储：{0}（{1}，Android {2}，SDK {3}）喵~" -f $remoteApk, $name, $rel, $sdk)
@@ -132,7 +165,7 @@ Write-Output ''
 Write-Output ''
         }
     }
-    if ($hasModule) {
+    if ($writeToFolder -and $hasModule) {
         & $AdbPath -s $serial push $moduleZip $remoteZip >$null 2>$null
         if ($LASTEXITCODE -eq 0) {
             Write-Output ("已把 Magisk 模块放到手机存储：{0}（{1}，Android {2}，SDK {3}）喵~" -f $remoteZip, $name, $rel, $sdk)
@@ -142,7 +175,7 @@ Write-Output ''
 Write-Output ''
         }
     }
-    if ($hasWebui) {
+    if ($writeToFolder -and $hasWebui) {
         & $AdbPath -s $serial push $webuiApk $remoteWebui >$null 2>$null
         if ($LASTEXITCODE -eq 0) {
             Write-Output ("已把 WebUI 宿主 APK 放到手机存储：{0}（Android 7.x 可装，用来打开模块 WebUI）喵~" -f $remoteWebui)
@@ -172,7 +205,7 @@ Write-Output ''
             }
         }
     }
-    if ($hasApk -and $hasModule) {
+    if ($writeToFolder -and $hasApk -and $hasModule) {
         Write-Output ("{0}：APK 和 Magisk 模块都已放到手机文件夹，按需自己选择安装或刷入，不装也不影响当前挂载喵~" -f $name)
 Write-Output ''
     }
