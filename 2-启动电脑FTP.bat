@@ -63,5 +63,9 @@ if "%FTP_OK%"=="1" (
 ) else (
     echo 警告：FTP 端口 %FTP_PORT% 暂未就绪，请查看 logs\daemon.log喵~
 )
+if exist "%BASE%\scripts\refresh_ftp_info.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%BASE%\scripts\refresh_ftp_info.ps1" -BaseDir "%BASE%" >nul 2>nul
+)
+
 if /i not "%~1"=="--no-pause" pause >nul
 exit /b 0

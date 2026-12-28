@@ -50,6 +50,9 @@ private:
         std::string serialAdb;
         std::wstring label;
         ULONGLONG startMs = 0;
+        ULONGLONG lastIoRead = 0;
+        ULONGLONG lastIoWrite = 0;
+        ULONGLONG lastActiveMs = 0;
         bool mounted = false;
     };
 
@@ -63,9 +66,12 @@ private:
     std::wstring AllocateLetter(const std::wstring& exclude);
     bool IsLetterUsed(const std::wstring& letter);
     bool StartChild(const Group& g, const std::wstring& mount, ChildProc& out);
+    bool ChildDriveBusy(ChildProc& c, ULONGLONG now);
+    void WriteRenameState(const std::wstring& phase, const std::wstring& drive, const std::wstring& name);
     void TerminateChild(ChildProc& c, bool notify);
     void LoadMappings();
     void SaveMappings();
+    void LoadDriveNames();
     void LoadEndpoints();
     void SaveEndpoints();
     void AddEndpoint(const std::string& ep, bool& changed);
@@ -89,11 +95,15 @@ private:
     std::wstring dotnetRoot_;
 
     std::map<std::wstring, std::wstring> mappings_;
+    std::map<std::wstring, std::wstring> driveNames_;
     bool mappingsDirty_ = false;
     std::vector<std::string> endpoints_;
     std::map<std::wstring, InfoCache> infoCache_;
     std::map<std::wstring, ChildProc> children_;
     std::map<std::wstring, int> conflictCounts_;
+    std::set<std::wstring> renameDeferLogged_;
+    std::wstring renamePhase_;
+    ULONGLONG renameDoneAt_ = 0;
     std::string lastStatus_;
     ULONGLONG lastEndpointTry_ = 0;
     ULONGLONG lastMdns_ = 0;

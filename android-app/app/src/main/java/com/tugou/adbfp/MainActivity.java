@@ -13,15 +13,23 @@ import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
@@ -34,21 +42,32 @@ import java.util.Enumeration;
 import rikka.shizuku.Shizuku;
 
 /**
- * 无 root 守护 APP 主界面 by土狗（v2.1.0 前端版）。
+ * 双模式入口 by土狗（v2.2.0）：
+ * - 模块模式：检测到 /data/adb/modules/adbfp_pe_anytime 模块时，直接加载模块自己的 WebUI（完整控制台），
+ *   通过 root（Magisk / KernelSU 的 su）调用模块的 control.sh，并自动停掉 APK 自己的 Shizuku 守护。
+ * - Shizuku 模式：没有模块（或无 root 授权）时，退回内置的轻量前端 + Shizuku 守护，守住无线 ADB 端口。
  *
- * 界面使用内置轻量 HTML 前端（assets/index.html，纯本地、无外部依赖、兼容 Android 7.1 WebView），
- * 通过 JavascriptInterface 与 Shizuku 守护逻辑交互。
+ * 两种模式都实现了 WebChromeClient.onShowFileChooser，模块页面的“更换壁纸”可以正常弹出系统图片选择器。
  */
 public class MainActivity extends Activity {
     private static final int REQ_SHIZUKU = 1001;
     private static final int REQ_NOTIFICATION = 1002;
-    private static final String APP_VERSION = "2.1.0";
+    private static final int REQ_FILE_CHOOSER = 1003;
+    private static final String APP_VERSION = "2.2.0";
+    private static final String MODULE_DIR = "/data/adb/modules/adbfp_pe_anytime";
+    private static final String DETECT_CMD =
+            "M=" + MODULE_DIR + "; " +
+            "if [ -f \"$M/control.sh\" ] && [ ! -f \"$M/disable\" ] && [ ! -f \"$M/remove\" ]; " +
+            "then echo MODULE_OK; else echo NO_MODULE; fi";
 
     private WebView webView;
     private SharedPreferences prefs;
 
     private boolean permissionRequested = false;
     private boolean autoStarted = false;
+    private boolean moduleMode = false;
+    private boolean modeDecided = false;
+    private ValueCallback<Uri[]> filePathCallback;
 
     private final Shizuku.OnRequestPermissionResultListener permissionListener =
             new Shizuku.OnRequestPermissionResultListener() {
@@ -107,23 +126,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#0E1117"));
-        webView.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        WebSettings settings = webView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(false);
-        settings.setAllowFileAccess(true);
-        settings.setSupportZoom(false);
-        settings.setBuiltInZoomControls(false);
-        settings.setDisplayZoomControls(false);
-        settings.setTextZoom(100);
-        webView.setWebChromeClient(new WebChromeClient());
-        webView.setWebViewClient(new WebViewClient());
-        webView.addJavascriptInterface(new Bridge(), "ADBApp");
-        setContentView(webView);
-        webView.loadUrl("file:///android_asset/index.html");
+        showLoading();
 
         Shizuku.addRequestPermissionResultListener(permissionListener);
         Shizuku.addBinderReceivedListener(binderReceivedListener);
@@ -135,14 +138,258 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATION);
         }
 
-        tryAutoFlow();
+        detectAndEnter();
+    }
+
+    private void showLoading() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.parseColor("#0E1117"));
+        TextView tv = new TextView(this);
+        tv.setText("正在检测运行环境…\n已安装 Magisk / KernelSU 模块将直接进入模块控制台，没有模块则使用 Shizuku 模式");
+        tv.setTextColor(Color.parseColor("#8D99AE"));
+        tv.setTextSize(13.5f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setLineSpacing(0f, 1.45f);
+        int pad = dp(28);
+        tv.setPadding(pad, pad, pad, pad);
+        root.addView(tv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+        setContentView(root);
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    /** 启动时先探测有没有模块：有模块走模块控制台，否则退回 Shizuku 守护模式。 */
+    private void detectAndEnter() {
+        new Thread(() -> {
+            final ModuleRunner.Result r = ModuleRunner.runSu(DETECT_CMD, 12000);
+            final boolean hasModule = r.code == 0 && r.out.contains("MODULE_OK");
+            runOnUiThread(() -> enterMode(hasModule));
+        }, "adbfp-detect").start();
+    }
+
+    private void enterMode(boolean hasModule) {
+        if (modeDecided) return;
+        modeDecided = true;
+        moduleMode = hasModule;
+        prefs.edit().putString("last_mode", hasModule ? "module" : "shizuku").apply();
+        if (hasModule) {
+            stopApkGuard();
+            setupModuleWebView();
+            toast("已检测到模块，使用模块控制台");
+        } else {
+            setupShizukuWebView();
+            toast("未检测到模块，使用 Shizuku 模式");
+            tryAutoFlow();
+        }
+    }
+
+    /** 模块模式下停掉 APK 自己的 Shizuku 守护，避免和模块的 watchdog 抢 adbd。 */
+    private void stopApkGuard() {
+        try {
+            prefs.edit()
+                    .putBoolean("daemon_running", false)
+                    .putBoolean("last_port_open", false)
+                    .apply();
+            stopService(new Intent(this, GuardService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 模块模式：加载模块自己的 WebUI，注入 ksu.exec（root 执行 control.sh）。 */
+    private void setupModuleWebView() {
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#0E1117"));
+        webView.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccessFromFileURLs(true);
+        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setTextZoom(100);
+
+        KsuBridge bridge = new KsuBridge();
+        webView.addJavascriptInterface(bridge, "ksu");
+        webView.addJavascriptInterface(bridge, "KernelSU");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                return openImageChooser(callback);
+            }
+        });
+        webView.setWebViewClient(new WebViewClient());
+        setContentView(webView);
+
+        // 模块模式页面内置在 APK 里（构建时从 magisk\webroot\index.html 同步），
+        // 用 https 虚拟源加载，localStorage 存壁纸/主题更稳，不依赖模块目录里的旧页面。
+        try {
+            java.io.InputStream in = getAssets().open("module_index.html");
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+            String html = bo.toString("UTF-8");
+            webView.loadDataWithBaseURL("https://webui.local/", html, "text/html", "utf-8", null);
+        } catch (Throwable t) {
+            try {
+                webView.loadUrl("file:///android_asset/module_index.html");
+            } catch (Throwable t2) {
+                toast("加载模块页面失败：" + t2.getMessage());
+            }
+        }
+    }
+
+    /** Shizuku 模式：保持原来的内置轻量前端和 ShizukuRunner 守护逻辑。 */
+    private void setupShizukuWebView() {
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#0E1117"));
+        webView.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setTextZoom(100);
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                return openImageChooser(callback);
+            }
+        });
+        webView.setWebViewClient(new WebViewClient());
+        webView.addJavascriptInterface(new Bridge(), "ADBApp");
+        setContentView(webView);
+        webView.loadUrl("file:///android_asset/index.html");
+    }
+
+    private boolean openImageChooser(ValueCallback<Uri[]> callback) {
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
+        filePathCallback = callback;
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            startActivityForResult(Intent.createChooser(intent, "选择壁纸"), REQ_FILE_CHOOSER);
+            return true;
+        } catch (Throwable t) {
+            filePathCallback = null;
+            toast("无法打开图片选择器：" + t.getMessage());
+            return false;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_FILE_CHOOSER) {
+            Uri[] results = null;
+            try {
+                results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            } catch (Throwable ignored) {
+            }
+            if (filePathCallback != null) {
+                filePathCallback.onReceiveValue(results);
+                filePathCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    /** 单引号转义，拼进 su -c 的 sh 命令里安全使用。 */
+    static String shq(String s) {
+        return s == null ? "" : s.replace("'", "'\\''");
+    }
+
+    /** 注入给模块 WebUI 的 window.ksu（兼容 KernelSU WebUI 的 exec / toast / fullScreen 接口）。 */
+    private final class KsuBridge {
+        @JavascriptInterface
+        public void exec(final String cmd, final String cbName) {
+            if (cmd == null || cbName == null) return;
+            new Thread(() -> {
+                final ModuleRunner.Result r = ModuleRunner.runSu(cmd, 20000);
+                final String qcb = ModuleRunner.jsString(cbName);
+                final String js = "window[" + qcb + "] && window[" + qcb + "]("
+                        + r.code + "," + ModuleRunner.jsString(r.out)
+                        + "," + ModuleRunner.jsString(r.err) + ");";
+                runOnUiThread(() -> {
+                    try {
+                        if (webView != null) {
+                            webView.evaluateJavascript(js, null);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }, "adbfp-su-exec").start();
+        }
+
+        @JavascriptInterface
+        public void toast(final String msg) {
+            MainActivity.this.toast(msg == null ? "" : msg);
+        }
+
+        @JavascriptInterface
+        public void copyText(final String text) {
+            if (text == null) return;
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("ADB-FTP PE Anytime", text));
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void fullScreen(final boolean on) {
+            runOnUiThread(() -> {
+                try {
+                    Window w = getWindow();
+                    View decor = w.getDecorView();
+                    if (on) {
+                        w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                        decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN);
+                    } else {
+                        w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                        decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                                & ~View.SYSTEM_UI_FLAG_FULLSCREEN);
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        tryAutoFlow();
-        notifyJs();
+        if (modeDecided && !moduleMode) {
+            tryAutoFlow();
+            notifyJs();
+        }
     }
 
     @Override
@@ -165,10 +412,6 @@ public class MainActivity extends Activity {
         notifyJs();
     }
 
-    private int dpToPx(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
-    }
-
     private void toast(final String msg) {
         runOnUiThread(() -> {
             try {
@@ -179,8 +422,9 @@ public class MainActivity extends Activity {
     }
 
     private void notifyJs() {
+        if (moduleMode) return;
         runOnUiThread(() -> {
-            if (webView == null) return;
+            if (webView == null || moduleMode) return;
             try {
                 webView.evaluateJavascript(
                         "if(window.__nativeEvent){window.__nativeEvent();}", null);
@@ -306,6 +550,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshNow() {
+        if (moduleMode) return;
         final int p = prefs.getInt("port", 5555);
         new Thread(() -> {
             if (!ShizukuRunner.hasPermission()) {
@@ -319,6 +564,7 @@ public class MainActivity extends Activity {
     }
 
     private void startGuard(int port) {
+        if (moduleMode) return;
         prefs.edit()
                 .putInt("port", port)
                 .putBoolean("auto_start", true)
@@ -336,6 +582,7 @@ public class MainActivity extends Activity {
     }
 
     private void stopGuardAndPort() {
+        if (moduleMode) return;
         final int port = prefs.getInt("port", 5555);
         prefs.edit()
                 .putBoolean("auto_start", false)
@@ -370,6 +617,7 @@ public class MainActivity extends Activity {
      * 如果用户手动关闭过无线 ADB（auto_start=false），打开应用不会擅自重新开启。
      */
     private void tryAutoFlow() {
+        if (moduleMode || !modeDecided) return;
         if (!ShizukuRunner.isBinderAlive()) {
             notifyJs();
             return;
@@ -427,6 +675,7 @@ public class MainActivity extends Activity {
                 j.put("sdk", Build.VERSION.SDK_INT);
                 j.put("android", Build.VERSION.RELEASE == null ? "" : Build.VERSION.RELEASE);
                 j.put("appVersion", APP_VERSION);
+                j.put("mode", "shizuku");
                 return j.toString();
             } catch (Throwable t) {
                 return "{}";
@@ -436,17 +685,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void requestShizuku() {
             runOnUiThread(() -> {
-                if (!ShizukuRunner.isBinderAlive()) {
+                if (ShizukuRunner.isBinderAlive()) {
+                    if (ShizukuRunner.hasPermission()) {
+                        autoStarted = false;
+                        tryAutoFlow();
+                        return;
+                    }
+                    permissionRequested = true;
+                    requestShizukuInternal();
+                } else {
                     toast("请先启动 Shizuku");
-                    return;
                 }
-                if (ShizukuRunner.hasPermission()) {
-                    autoStarted = false;
-                    tryAutoFlow();
-                    return;
-                }
-                permissionRequested = true;
-                requestShizukuInternal();
             });
         }
 
@@ -541,6 +790,8 @@ public class MainActivity extends Activity {
         if (webView != null) {
             try {
                 webView.removeJavascriptInterface("ADBApp");
+                webView.removeJavascriptInterface("ksu");
+                webView.removeJavascriptInterface("KernelSU");
                 webView.destroy();
             } catch (Throwable ignored) {
             }

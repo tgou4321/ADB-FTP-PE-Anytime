@@ -3,6 +3,7 @@ chcp 936 >nul
 color 0A
 title ADB-FTP PE Anytime - 重启服务 by土狗
 setlocal EnableExtensions EnableDelayedExpansion
+if /i "%~1"=="--no-pause" set "ADBFP_NONINTERACTIVE=1"
 set "BASE=%~dp0"
 if "%BASE:~-1%"=="\" set "BASE=%BASE:~0,-1%"
 set "EXE=%BASE%\bin\anytime_daemon.exe"
@@ -47,6 +48,10 @@ echo.
     exit /b 1
 )
 echo.
+if exist "%BASE%\scripts\ensure_firewall.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%BASE%\scripts\ensure_firewall.ps1" -BaseDir "%BASE%"
+)
+
 echo 等待守护程序就绪...喵~
 "%CTL%" --wait-ready 25
 if errorlevel 1 (
@@ -72,6 +77,10 @@ if "%FTP_OK%"=="1" (
     echo 警告：电脑端 FTP 端口 %FTP_PORT% 暂未就绪，请查看 logs\daemon.log喵~
 )
 echo.
+if exist "%BASE%\scripts\refresh_ftp_info.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%BASE%\scripts\refresh_ftp_info.ps1" -BaseDir "%BASE%" >nul 2>nul
+)
+
 echo 等待手机盘挂载...喵~
 set "MNT_OK=0"
 for /L %%I in (1,1,10) do (

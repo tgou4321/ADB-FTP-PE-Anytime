@@ -28,6 +28,7 @@ extern HANDLE g_wakeEvent;
 extern std::atomic<bool> g_shutdownRequested;
 extern std::atomic<bool> g_stopFtpRequested;
 extern std::atomic<bool> g_startFtpRequested;
+extern std::atomic<int> g_activeTransfers;
 extern std::wstring g_pipeName;
 
 struct Config {

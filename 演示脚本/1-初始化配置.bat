@@ -69,43 +69,55 @@ if errorlevel 1 (
 echo 已填写自定义端口：%FTP_PORT%喵~
 :ftp_port_ok
 echo.
-echo [步骤 3/5] 电脑端 FTP 密码喵~
+echo [步骤 3/6] 电脑端 FTP 用户名喵~
 echo.
 echo ------------------------------------------------------------
 echo.
-:ask_want_pw
+:user_ask
 echo.
-set "WANT_PW="
-set /p "WANT_PW=是否设置电脑端 FTP 密码？（Y/N，回车默认：否）：喵~"
+set "FTP_USER="
+set /p "FTP_USER=请输入 FTP 用户名（字母/数字/下划线，2-16 位，直接回车=默认 %DEF_FTP_USER%）：喵~"
 echo.
-if not defined WANT_PW goto :pw_none
-if /i "%WANT_PW%"=="N" goto :pw_none
-if /i "%WANT_PW%"=="Y" goto :pw_input
-echo 格式错误：请输入 Y 或 N，或直接回车使用默认（否）喵~
-goto :ask_want_pw
-:pw_none
+if defined FTP_USER goto :user_check
+set "FTP_USER=%DEF_FTP_USER%"
+echo 未填写，使用默认用户名：%FTP_USER%喵~
+goto :user_ok
+:user_check
+call :is_valid_user "%FTP_USER%"
+if errorlevel 1 (
+    echo 格式错误：用户名只能是字母、数字、下划线，2-16 位，请重新输入喵~
+    goto :user_ask
+)
+echo 已填写用户名：%FTP_USER%喵~
+:user_ok
+echo.
+echo [步骤 4/6] 电脑端 FTP 密码喵~
+echo.
+echo ------------------------------------------------------------
+echo.
+:pw_ask
+echo.
 set "PASSWORD="
-echo 选择：无密码模式（手机连接 FTP 时密码留空）喵~
-goto :pw_done
-:pw_input
+set /p "PASSWORD=请输入密码（只字母数字，至少 6 位；直接回车=自动生成）：喵~"
 echo.
-set "PASSWORD="
-set /p "PASSWORD=请输入密码（仅字母和数字；直接回车=无密码；回车确认）：喵~"
-echo.
-if not defined PASSWORD goto :pw_empty_enter
+if not defined PASSWORD goto :pw_auto
 call :is_valid_password "%PASSWORD%"
 if errorlevel 1 (
     echo 格式错误：密码只能包含字母和数字，请重新输入喵~
-    goto :pw_input
+    goto :pw_ask
 )
-echo 已填写密码（不显示明文）喵~
+if "%PASSWORD:~5,1%"=="" (
+    echo 太短了：密码至少要 6 位，请重新输入喵~
+    goto :pw_ask
+)
+echo 已填写密码：%PASSWORD%喵~
 goto :pw_done
-:pw_empty_enter
-set "PASSWORD="
-echo 未填写密码，使用无密码模式喵~
+:pw_auto
+set "PASSWORD=K7mQ2pXr"
+echo 已自动生成 8 位密码：%PASSWORD%喵~
 :pw_done
 echo.
-echo [步骤 4/5] USB / 网络设备检测喵~
+echo [步骤 5/6] USB / 网络设备检测喵~
 echo.
 echo ------------------------------------------------------------
 echo.
@@ -168,7 +180,7 @@ set "SEL_MODE=all"
 set "SEL_INDICES="
 :device_done
 echo.
-echo [步骤 5/5] 汇总预览喵~
+echo [步骤 6/6] 汇总预览喵~
 echo.
 echo ------------------------------------------------------------
 echo.
@@ -176,13 +188,9 @@ echo   手机网络 ADB 端口：%PORT%喵~
 echo.
 echo   电脑端 FTP 端口：%FTP_PORT%喵~
 echo.
-echo   电脑端 FTP 用户名：%DEF_FTP_USER%喵~
+echo   电脑端 FTP 用户名：%FTP_USER%喵~
 echo.
-if defined PASSWORD goto :show_pw_set
-echo   密码：无密码（连接时密码留空）喵~
-goto :after_pw
-:show_pw_set
-echo   密码：已设置（不显示明文）喵~
+echo   密码：%PASSWORD%喵~
 :after_pw
 echo.
 if "%SEL_MODE%"=="selected" goto :sum_selected
@@ -217,7 +225,7 @@ if "%SEL_MODE%"=="selected" (
 set "CFG_PORT=%PORT%"
 set "CFG_CUSTOM_PORT=%PORT_CUSTOM%"
 set "CFG_FTP_PORT=%FTP_PORT%"
-set "CFG_FTP_USER=%DEF_FTP_USER%"
+set "CFG_FTP_USER=%FTP_USER%"
 set "CFG_PASSWORD=%PASSWORD%"
 set "CFG_SERIAL="
 set "CFG_MODEL="
@@ -290,6 +298,14 @@ if not "%_p:~5,1%"=="" exit /b 1
 if %_p% LSS 1 exit /b 1
 if %_p% GTR 65535 exit /b 1
 exit /b 0
+:is_valid_user
+set "_u=%~1"
+if not defined _u exit /b 1
+for /f "delims=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_" %%A in ("%_u%") do exit /b 1
+if "%_u:~1,1%"=="" exit /b 1
+if not "%_u:~16,1%"=="" exit /b 1
+exit /b 0
+
 :is_valid_password
 set "_s=%~1"
 if not defined _s exit /b 1

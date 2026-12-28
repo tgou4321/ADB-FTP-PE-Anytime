@@ -15,6 +15,7 @@ HANDLE g_wakeEvent = NULL;
 std::atomic<bool> g_shutdownRequested{false};
 std::atomic<bool> g_stopFtpRequested{false};
 std::atomic<bool> g_startFtpRequested{false};
+std::atomic<int> g_activeTransfers{0};
 std::wstring g_pipeName = L"\\\\.\\pipe\\AdbFtpPeAnytime_Daemon_byTuGou";
 
 static std::mutex g_logMutex;

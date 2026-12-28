@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADB-FTP PE Anytime · 电脑端控制台</title>
+<style>
+  :root{
+    --bg:#0a0e0f; --panel:#101718; --panel2:#0d1415; --line:#1e2a2b;
+    --text:#e6f1ef; --muted:#7f9a95; --accent:#35e0a1; --accent-dim:#1e7a5c;
+    --warn:#ffd166; --danger:#ff6b6b; --mono:ui-monospace,Consolas,"Courier New",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#12202200,#0000),var(--bg);
+       color:var(--text);font:14px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;}
+  a{color:var(--accent);text-decoration:none}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:22px}
+  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#123a2e,#0b1f1a);
+        border:1px solid #1f4a3b;display:flex;align-items:center;justify-content:center;color:var(--accent);
+        font-weight:700;font-size:16px}
+  h1{font-size:19px;margin:0;font-weight:650;letter-spacing:.3px}
+  .sub{color:var(--muted);font-size:12px;margin-top:2px}
+  .spacer{flex:1}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
+        border:1px solid var(--line);background:var(--panel);font-size:12.5px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:#556;box-shadow:0 0 0 3px #ffffff08}
+  .dot.on{background:var(--accent);box-shadow:0 0 10px #35e0a188}
+  .dot.off{background:var(--danger);box-shadow:0 0 10px #ff6b6b55}
+  .grid{display:grid;gap:14px}
+  .stats{grid-template-columns:repeat(4,1fr);margin-bottom:14px}
+  @media(max-width:820px){.stats{grid-template-columns:repeat(2,1fr)}}
+  .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);
+        border-radius:14px;padding:16px 18px}
+  .stat .k{color:var(--muted);font-size:12px;letter-spacing:.4px}
+  .stat .v{font-size:22px;font-weight:700;margin-top:6px;display:flex;align-items:center;gap:8px}
+  .stat .s{color:var(--muted);font-size:11.5px;margin-top:4px}
+  .accent{color:var(--accent)} .danger{color:var(--danger)} .warn{color:var(--warn)}
+  .row{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px dashed #1a2526}
+  .row:last-child{border-bottom:none}
+  .row .label{width:120px;color:var(--muted);font-size:12.5px;flex:none}
+  .row .val{flex:1;font-family:var(--mono);font-size:13.5px;word-break:break-all}
+  .btn{border:1px solid var(--line);background:#122021;color:var(--text);padding:9px 14px;
+       border-radius:10px;font-size:13px;cursor:pointer;transition:.15s;white-space:nowrap}
+  .btn:hover{border-color:var(--accent-dim);background:#14282a}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .btn.primary{background:linear-gradient(180deg,#1c8f68,#146b4e);border-color:#26a077;font-weight:600}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.ghost{background:transparent}
+  .btn.dangerbtn:hover{border-color:#7a2b2b;background:#2a1414}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{color:var(--muted);font-weight:500;text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);font-size:12px}
+  td{padding:10px 6px;border-bottom:1px dashed #1a2526;font-family:var(--mono)}
+  tr:last-child td{border-bottom:none}
+  .tag{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11.5px;font-family:system-ui}
+  .tag.ok{background:#0f2e24;color:var(--accent);border:1px solid #1d5742}
+  .tag.no{background:#2a1414;color:#ff9b9b;border:1px solid #5c2424}
+  pre.log{background:#070b0c;border:1px solid var(--line);border-radius:12px;padding:12px 14px;
+          height:240px;overflow:auto;font-family:var(--mono);font-size:12px;color:#9fb6b1;margin:0;line-height:1.7}
+  .toast{position:fixed;right:18px;bottom:18px;max-width:460px;background:#0f1a1b;border:1px solid #24403c;
+         border-left:3px solid var(--accent);border-radius:10px;padding:12px 14px;font-size:12.5px;
+         color:#cfe8e2;box-shadow:0 12px 30px #0008;display:none;white-space:pre-wrap;max-height:40vh;overflow:auto}
+  .toast.err{border-left-color:var(--danger)}
+  footer{margin-top:26px;color:#5f7772;font-size:11.5px;display:flex;gap:14px;flex-wrap:wrap}
+  h2{font-size:13.5px;margin:0 0 8px;color:#cfe8e2;font-weight:600;letter-spacing:.4px}
+  .muted{color:var(--muted)}
+  .copy{font-size:12px;padding:5px 10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">AF</div>
+    <div>
+      <h1>ADB-FTP PE Anytime · 电脑端控制台</h1>
+      <div class="sub">只在本机 127.0.0.1 上运行 · 关闭页面不影响服务</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="pill" id="pillDaemon"><span class="dot" id="dotDaemon"></span><span id="txtDaemon">读取中</span></div>
+    <div class="pill" id="pillFtp"><span class="dot" id="dotFtp"></span><span id="txtFtp">读取中</span></div>
+  </header>
+
+  <div class="grid stats">
+    <div class="card stat">
+      <div class="k">守护进程</div>
+      <div class="v"><span id="stDaemon">-</span></div>
+      <div class="s" id="stDaemonSub">anytime_daemon.exe</div>
+    </div>
+    <div class="card stat">
+      <div class="k">电脑 FTP</div>
+      <div class="v"><span id="stFtp">-</span></div>
+      <div class="s" id="stFtpSub">端口 -</div>
+    </div>
+    <div class="card stat">
+      <div class="k">无线 ADB 端口</div>
+      <div class="v"><span id="stAdb">-</span></div>
+      <div class="s">手机调试端口</div>
+    </div>
+    <div class="card stat">
+      <div class="k">在线设备</div>
+      <div class="v"><span id="stDev">-</span></div>
+      <div class="s" id="stDevSub">adb devices</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h2>连接信息</h2>
+    <div class="row">
+      <div class="label">电脑 FTP 地址</div>
+      <div class="val" id="vAddr">-</div>
+      <button class="btn copy" data-copy="vAddr">复制</button>
+    </div>
+    <div class="row">
+      <div class="label">FTP 用户名</div>
+      <div class="val" id="vUser">-</div>
+      <button class="btn copy" data-copy="vUser">复制</button>
+    </div>
+    <div class="row">
+      <div class="label">FTP 密码</div>
+      <div class="val" id="vPass">-</div>
+      <div>
+        <button class="btn copy" id="btnEye" style="margin-right:6px">显示</button>
+        <button class="btn copy" data-copy="vPass">复制</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="label">局域网 IP</div>
+      <div class="val" id="vIp">-</div>
+      <div class="muted" id="vStarted" style="font-size:11.5px"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h2>设备与挂载</h2>
+    <table>
+      <thead><tr><th style="width:26%">型号</th><th style="width:28%">序列号</th><th style="width:12%">盘符</th><th style="width:16%">状态</th></tr></thead>
+      <tbody id="devBody"><tr><td colspan="4" class="muted">读取中…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h2>操作</h2>
+    <div class="actions">
+      <button class="btn primary" data-act="restart">重启服务</button>
+      <button class="btn" data-act="start_ftp">启动电脑 FTP</button>
+      <button class="btn" data-act="stop_ftp">停止电脑 FTP</button>
+      <button class="btn" data-act="refresh_ip">刷新 IP</button>
+      <button class="btn" data-act="backup">一键备份</button>
+      <button class="btn ghost" data-act="open_shared">打开共享目录</button>
+      <button class="btn ghost" data-act="open_logs">查看日志</button>
+      <button class="btn ghost dangerbtn" data-act="quit">退出控制台</button>
+    </div>
+    <div class="muted" style="margin-top:10px;font-size:11.5px">重启服务会重新扫描设备并把连接信息推到手机，通常 10–20 秒。</div>
+  </div>
+
+  <div class="card">
+    <h2>守护日志 <span class="muted" style="font-weight:400">（logs\\daemon.log 末尾）</span></h2>
+    <pre class="log" id="logBox">读取中…</pre>
+  </div>
+
+  <footer>
+    <span>ADB-FTP PE Anytime · 电脑端控制台 by土狗</span>
+    <span id="footTime">-</span>
+    <span>口令保护 · 仅本机访问</span>
+  </footer>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  var TOKEN = "__TOKEN__";
+  var state = null;
+  var busy = false;
+  var passShown = false;
+  var lastData = "";
+
+  function $(id){ return document.getElementById(id); }
+  function text(id, v){ var el=$(id); if(el && el.textContent!==v) el.textContent=v; }
+  function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g, function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+
+  function toast(msg, isErr){
+    var t=$('toast');
+    t.textContent=msg;
+    t.className='toast'+(isErr?' err':'');
+    t.style.display='block';
+    clearTimeout(toast._t);
+    toast._t=setTimeout(function(){ t.style.display='none'; }, 6000);
+  }
+
+  function copyText(s){
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(s).then(function(){ toast('已复制'); }, fallback);
+    } else fallback();
+    function fallback(){
+      var ta=document.createElement('textarea');
+      ta.value=s; ta.style.position='fixed'; ta.style.top='-1000px';
+      document.body.appendChild(ta); ta.select();
+      try{ document.execCommand('copy'); toast('已复制'); }catch(e){ toast('复制失败，请手选', true); }
+      document.body.removeChild(ta);
+    }
+  }
+
+  function render(d){
+    state=d;
+    var daemon=d.daemon||{}, ftp=d.ftp||{};
+    $('dotDaemon').className='dot '+(daemon.running?'on':'off');
+    text('txtDaemon', daemon.running?'守护运行中':'守护未运行');
+    $('dotFtp').className='dot '+(ftp.open?'on':'off');
+    text('txtFtp', ftp.open?'FTP 已监听':'FTP 未监听');
+
+    text('stDaemon', daemon.running?'运行中':'已停止');
+    $('stDaemon').className = daemon.running?'accent':'danger';
+    text('stDaemonSub', daemon.pid?('PID '+daemon.pid):'anytime_daemon.exe');
+
+    text('stFtp', ftp.open?'监听中':'未监听');
+    $('stFtp').className = ftp.open?'accent':'danger';
+    text('stFtpSub', '端口 '+(ftp.port||'-'));
+
+    text('stAdb', d.adbPort||'-');
+    text('stDev', (d.online>=0? d.online : '-'));
+    text('stDevSub', d.online>0?'已连接电脑':'没有设备在线');
+
+    var addr = d.ip ? ('ftp://'+(d.ip)+':'+(ftp.port||2121)) : '电脑端未同步 IP';
+    text('vAddr', addr);
+    text('vUser', d.user||'-');
+    text('vPass', passShown ? (d.pass||'(空)') : (d.pass? '••••••' : '(空)'));
+    text('vIp', d.ip||'未获取');
+    text('vStarted', d.started?('服务启动于 '+d.started):'');
+    $('footTime').textContent = '页面刷新 '+ (d.time||'');
+
+    var tb=$('devBody');
+    var rows=d.devices||[];
+    if(!rows.length){
+      tb.innerHTML='<tr><td colspan="4" class="muted">暂无挂载记录（手机连上后会自动出现）</td></tr>';
+    }else{
+      var html='';
+      rows.forEach(function(r){
+        var ok = (r.state==='mounted');
+        html+='<tr><td>'+esc(r.model||'-')+'</td><td>'+esc(r.serial||'-')+'</td><td>'+esc(r.drive||'-')+'</td>'+
+              '<td><span class="tag '+(ok?'ok':'no')+'">'+esc(r.state||'-')+'</span></td></tr>';
+      });
+      tb.innerHTML=html;
+    }
+
+    var logs=d.logs||[];
+    var box=$('logBox');
+    var stick = (box.scrollTop + box.clientHeight >= box.scrollHeight - 20);
+    var lt = logs.join('\n');
+    if(box.textContent !== lt) box.textContent = lt;
+    if(stick) box.scrollTop = box.scrollHeight;
+  }
+
+  function refresh(){
+    if(document.hidden) return;
+    fetch('/api/state', {cache:'no-store'}).then(function(r){return r.json();}).then(render)
+      .catch(function(){ text('txtDaemon','控制台连接中断'); });
+  }
+
+  function act(name){
+    if(busy) return;
+    busy=true;
+    var btns=document.querySelectorAll('[data-act]');
+    for(var i=0;i<btns.length;i++) btns[i].disabled=true;
+    toast('正在执行：'+name+' …');
+    fetch('/api/action',{
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded','X-Token':TOKEN},
+      body:'name='+encodeURIComponent(name)
+    }).then(function(r){return r.json();}).then(function(j){
+      var out=(j.output||'').trim();
+      if(out) out=out.split('\n').slice(-8).join('\n');
+      toast((j.ok?'完成：':'失败：')+name+(out?('\n'+out):''), !j.ok);
+      busy=false;
+      for(var i=0;i<btns.length;i++) btns[i].disabled=false;
+      if(name==='quit'){
+        document.body.innerHTML='<div style="padding:60px;font-family:sans-serif;color:#9fb6b1;background:#0a0e0f;height:100vh">控制台已退出，可以关闭这个页面了。</div>';
+        return;
+      }
+      setTimeout(refresh, 400);
+    }).catch(function(e){
+      busy=false;
+      for(var i=0;i<btns.length;i++) btns[i].disabled=false;
+      toast('请求失败：'+e, true);
+    });
+  }
+
+  document.addEventListener('click', function(e){
+    var c=e.target.closest('[data-copy]');
+    if(c){ var el=$(c.getAttribute('data-copy')); if(el) copyText(el.textContent); return; }
+    var a=e.target.closest('[data-act]');
+    if(a){ act(a.getAttribute('data-act')); return; }
+  });
+  $('btnEye').addEventListener('click', function(){
+    passShown=!passShown;
+    this.textContent=passShown?'隐藏':'显示';
+    if(state) render(state);
+  });
+
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden) refresh(); });
+  setInterval(refresh, 2000);
+  refresh();
+})();
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)]
     [string]$BaseDir,
     [switch]$SkipServiceStop,
@@ -81,7 +81,18 @@ $winFspCode = ''
 if ($winFspOwned -and $winFspInstalled) { $winFspCode = Get-WinFspProductCode }
 $firewallRules = @(Get-ProjectFirewallRuleNames)
 $needWinFspRemoval = ($winFspOwned -and $winFspInstalled)
-$needAdmin = $needWinFspRemoval -or ($firewallRules.Count -gt 0)
+
+# 非管理员读不到防火墙规则，用 netsh 按名字再确认一次（只读，不需要提权）
+$namedRule = 'ADB-FTP PE Anytime - Daemon (Private)'
+$namedRulePresent = $false
+try {
+    $netshOut = @(& netsh advfirewall firewall show rule name="$namedRule" 2>$null)
+    if ($netshOut) {
+        $namedRulePresent = (@($netshOut | Where-Object { $_ -like "*$namedRule*" }).Count -gt 0)
+    }
+} catch { }
+
+$needAdmin = $needWinFspRemoval -or ($firewallRules.Count -gt 0) -or $namedRulePresent
 
 if ($DryRun) {
     Say '【预演】不会停止服务、不会卸载驱动，也不会删除任何项目文件喵~'
@@ -126,7 +137,7 @@ if (-not $SkipServiceStop) {
             ) -WindowStyle Hidden -Wait | Out-Null
         } catch { }
     }
-    foreach ($tn in @('ADB-FTP PE Anytime - Daemon', 'ADB-FTP PE Anytime - FTP', 'ADB-FTP PE Anytime - Mount', 'K70Pro_FTP_Guard', 'K70Pro_Mount_Guard')) {
+    foreach ($tn in @('ADB-FTP PE Anytime - Daemon', 'ADB-FTP PE Anytime - Heartbeat', 'ADB-FTP PE Anytime - FTP', 'ADB-FTP PE Anytime - Mount', 'ADB-FTP_FTP_Guard', 'ADB-FTP_Mount_Guard')) {
         try {
             $task = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
             if ($task) {
@@ -136,7 +147,8 @@ if (-not $SkipServiceStop) {
                         $mine = $true
                     }
                 }
-                if ($tn -like 'K70Pro_*') { $mine = $true }
+                if ($tn -like 'ADB-FTP_*') { $mine = $true }
+                if ($tn -eq 'ADB-FTP PE Anytime - Heartbeat') { $mine = $true }
                 if ($mine) {
                     Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
                     Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
@@ -203,6 +215,7 @@ if ($needAdmin) {
 $ruleLines)
 foreach (`$rn in `$ruleNames) {
     if (`$rn) { Remove-NetFirewallRule -Name `$rn -ErrorAction SilentlyContinue | Out-Null }
+Remove-NetFirewallRule -DisplayName 'ADB-FTP PE Anytime - Daemon (Private)' -ErrorAction SilentlyContinue | Out-Null
 }
 try {
     Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | ForEach-Object {

@@ -9,6 +9,11 @@
 
 namespace {
 
+struct ActiveTransferGuard {
+    ActiveTransferGuard() { g_activeTransfers.fetch_add(1); }
+    ~ActiveTransferGuard() { g_activeTransfers.fetch_sub(1); }
+};
+
 bool SendAll(SOCKET s, const char* data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
@@ -56,10 +61,124 @@ void NoInherit(SOCKET s) {
     }
 }
 
+std::vector<std::string> SplitPipeLine(const std::string& line) {
+    std::vector<std::string> parts;
+    size_t p = 0;
+    while (p <= line.size()) {
+        size_t q = line.find('|', p);
+        if (q == std::string::npos) {
+            parts.push_back(line.substr(p));
+            break;
+        }
+        parts.push_back(line.substr(p, q - p));
+        p = q + 1;
+    }
+    return parts;
+}
+
+struct MountedDeviceInfo {
+    std::string serial;
+    std::string drive;
+    std::string model;
+    std::string state;
+    std::string ip;
+};
+
+std::wstring SanitizeLinkPart(const std::wstring& s) {
+    std::wstring out;
+    for (wchar_t c : s) {
+        if (c < 32 || c == L'\\' || c == L'/' || c == L':' || c == L'*' ||
+            c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|') {
+            out.push_back(L'_');
+        } else {
+            out.push_back(c);
+        }
+    }
+    while (!out.empty() && (out.back() == L' ' || out.back() == L'.')) out.pop_back();
+    if (out.size() > 36) out.resize(36);
+    return out;
+}
+
+std::wstring FriendlyDeviceName(const MountedDeviceInfo& d) {
+    std::wstring model = Utf8ToWide(d.model);
+    if (!model.empty()) return SanitizeLinkPart(model);
+    return SanitizeLinkPart(Utf8ToWide(d.serial));
+}
+
+std::wstring DeviceLinkName(const MountedDeviceInfo& d) {
+    std::wstring friendly = FriendlyDeviceName(d);
+    if (friendly.empty()) friendly = L"安卓设备";
+    wchar_t letter = (d.drive.size() >= 1) ? (wchar_t)toupper((unsigned char)d.drive[0]) : L'?';
+    return L"设备_" + friendly + L"_" + letter + L"盘";
+}
+
+std::vector<MountedDeviceInfo> LoadMountedDevices(const std::wstring& dataDir) {
+    std::map<std::string, std::string> ipByKey;
+    std::string children;
+    if (ReadFileAllW(JoinPathW(dataDir, L"children.ini"), children)) {
+        for (const auto& raw : SplitLinesA(children)) {
+            std::string line = TrimAscii(raw);
+            if (line.empty() || line[0] == '#') continue;
+            auto parts = SplitPipeLine(line);
+            if (parts.size() < 4) continue;
+            std::string key = ToLowerA(TrimAscii(parts[0]));
+            std::string ep = TrimAscii(parts[3]);
+            if (!key.empty() && !ep.empty()) ipByKey[key] = ep;
+        }
+    }
+
+    std::vector<MountedDeviceInfo> out;
+    std::string status;
+    if (!ReadFileAllW(JoinPathW(dataDir, L"mounts_status.txt"), status)) return out;
+    for (const auto& raw : SplitLinesA(status)) {
+        std::string line = TrimAscii(raw);
+        if (line.empty()) continue;
+        auto parts = SplitPipeLine(line);
+        if (parts.size() < 4) continue;
+        MountedDeviceInfo d;
+        d.serial = TrimAscii(parts[0]);
+        d.drive = TrimAscii(parts[1]);
+        d.model = TrimAscii(parts[2]);
+        d.state = TrimAscii(parts[3]);
+        if (d.state != "mounted") continue;
+        if (d.drive.size() < 2 || d.drive[1] != ':' ||
+            !isalpha((unsigned char)d.drive[0])) continue;
+        auto it = ipByKey.find(ToLowerA(d.serial));
+        if (it != ipByKey.end()) {
+            const std::string& ep = it->second;
+            size_t c = ep.find(':');
+            d.ip = (c == std::string::npos) ? ep : ep.substr(0, c);
+        }
+        out.push_back(d);
+    }
+    return out;
+}
+
+std::string PeerIpText(SOCKET s) {
+    sockaddr_in addr{};
+    int len = (int)sizeof(addr);
+    if (getpeername(s, (sockaddr*)&addr, &len) != 0) return std::string();
+    char ip[INET_ADDRSTRLEN] = {0};
+    if (!inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip))) return std::string();
+    return std::string(ip);
+}
+
+std::set<std::wstring> HiddenLinkNamesForPeer(const std::wstring& dataDir, const std::string& peer) {
+    std::set<std::wstring> hidden;
+    std::string ip = peer;
+    if (ip.rfind("::ffff:", 0) == 0) ip = ip.substr(7);
+    if (ip.empty() || ip == "127.0.0.1" || ip == "::1") return hidden;
+    for (const auto& d : LoadMountedDevices(dataDir)) {
+        if (!d.ip.empty() && d.ip == ip) hidden.insert(DeviceLinkName(d));
+    }
+    return hidden;
+}
+
 class FtpSession {
 public:
-    FtpSession(SOCKET ctrl, const Config& cfg, const std::wstring& sharedRoot)
-        : ctrl_(ctrl), cfg_(cfg), sharedRoot_(sharedRoot) {}
+    FtpSession(SOCKET ctrl, const Config& cfg, const std::wstring& sharedRoot,
+               const std::wstring& dataDir, const std::set<std::wstring>& hiddenLinks)
+        : ctrl_(ctrl), cfg_(cfg), sharedRoot_(sharedRoot), dataDir_(dataDir), hiddenLinks_(hiddenLinks) {}
     ~FtpSession() { ResetData(); }
 
     void Run() {
@@ -78,6 +197,8 @@ private:
     SOCKET ctrl_;
     const Config& cfg_;
     std::wstring sharedRoot_;
+    std::wstring dataDir_;
+    std::set<std::wstring> hiddenLinks_;
     std::wstring cwdW_ = L"/";
     std::string inBuf_;
     bool userSeen_ = false;
@@ -133,6 +254,17 @@ private:
         }
     }
 
+    bool IsHiddenVirtualPath(const std::wstring& virt) const {
+        if (hiddenLinks_.empty() || virt.empty() || virt == L"/") return false;
+        size_t i = (virt[0] == L'/') ? 1 : 0;
+        size_t j = virt.find(L'/', i);
+        std::wstring first = virt.substr(i, (j == std::wstring::npos) ? std::wstring::npos : j - i);
+        for (const auto& name : hiddenLinks_) {
+            if (IEqualsW(name, first)) return true;
+        }
+        return false;
+    }
+
     bool ResolvePath(const std::string& arg, std::wstring& real, std::wstring& virt) {
         std::wstring warg = AcpOrUtf8ToWide(arg);
         std::wstring combined;
@@ -166,7 +298,19 @@ private:
             if (k > 0) virt += L"/";
             virt += comps[k];
         }
+        if (IsHiddenVirtualPath(virt)) return false;
         real = sharedRoot_;
+        if (!comps.empty()) {
+            // 设备目录是虚拟入口：直接映射到手机挂载的盘符，避免 junction 不支持网络盘
+            for (const auto& d : LoadMountedDevices(dataDir_)) {
+                std::wstring name = DeviceLinkName(d);
+                if (!name.empty() && IEqualsW(name, comps[0])) {
+                    real = Utf8ToWide(d.drive) + L"\\";
+                    for (size_t k = 1; k < comps.size(); ++k) real = JoinPathW(real, comps[k]);
+                    return true;
+                }
+            }
+        }
         for (const auto& comp : comps) real = JoinPathW(real, comp);
         return true;
     }
@@ -348,8 +492,17 @@ private:
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
         if (h == INVALID_HANDLE_VALUE) return false;
+        std::vector<std::wstring> listedNames;
         do {
             if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            if (virt == L"/") {
+                bool hidden = false;
+                for (const auto& name : hiddenLinks_) {
+                    if (IEqualsW(name, fd.cFileName)) { hidden = true; break; }
+                }
+                if (hidden) continue;
+            }
+            listedNames.push_back(fd.cFileName);
             if (mode == 0) {
                 out += FormatListLine(fd);
             } else if (mode == 1) {
@@ -361,6 +514,39 @@ private:
             if (out.size() > 16u * 1024u * 1024u) break;
         } while (FindNextFileW(h, &fd));
         FindClose(h);
+
+        // FTP 根目录补充“设备_xxx”虚拟目录，不依赖 junction，兼容网络盘挂载
+        if (virt == L"/" && IsDirAttrs(attrs)) {
+            SYSTEMTIME now;
+            GetLocalTime(&now);
+            FILETIME localFt, utcFt;
+            SystemTimeToFileTime(&now, &localFt);
+            LocalFileTimeToFileTime(&localFt, &utcFt);
+            for (const auto& d : LoadMountedDevices(dataDir_)) {
+                std::wstring name = DeviceLinkName(d);
+                if (name.empty()) continue;
+                bool skip = false;
+                for (const auto& n : hiddenLinks_) {
+                    if (IEqualsW(n, name)) { skip = true; break; }
+                }
+                for (const auto& n : listedNames) {
+                    if (IEqualsW(n, name)) { skip = true; break; }
+                }
+                if (skip) continue;
+                WIN32_FIND_DATAW vfd{};
+                vfd.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+                vfd.ftLastWriteTime = utcFt;
+                wcsncpy_s(vfd.cFileName, name.c_str(), _TRUNCATE);
+                if (mode == 0) {
+                    out += FormatListLine(vfd);
+                } else if (mode == 1) {
+                    out += WideToUtf8(name);
+                    out += "\r\n";
+                } else {
+                    out += FormatMlsdLine(vfd);
+                }
+            }
+        }
         return true;
     }
 
@@ -371,6 +557,7 @@ private:
             SendLine(425, "Cannot open data connection");
             return false;
         }
+        ActiveTransferGuard transferGuard;
         bool ok = SendAll(d, payload.data(), payload.size());
         shutdown(d, SD_SEND);
         closesocket(d);
@@ -613,6 +800,7 @@ private:
                 restOffset_ = 0;
                 return true;
             }
+            ActiveTransferGuard transferGuard;
             bool ok = true;
             char buf[65536];
             for (;;) {
@@ -652,6 +840,7 @@ private:
                 restOffset_ = 0;
                 return true;
             }
+            ActiveTransferGuard transferGuard;
             bool ok = true;
             char buf[65536];
             for (;;) {
@@ -750,7 +939,7 @@ void FtpServer::EnsureDriveLinks() {
         wchar_t vol[261] = {0};
         if (GetVolumeInformationW(drive.c_str(), vol, 261, NULL, NULL, NULL, NULL, 0)) {
             std::wstring label = vol;
-            if (ContainsI(label, L"ADB-FTP") || ContainsI(label, L"k70Pro")) continue;
+            if (ContainsI(label, L"ADB-FTP")) continue;
         }
         std::wstring link = JoinPathW(sharedRoot_, std::wstring(1, c) + L"\u76d8");
         if (GetFileAttributesW(link.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
@@ -761,6 +950,25 @@ void FtpServer::EnsureDriveLinks() {
         } else {
             LogW(L"drive link created: " + drive + L" -> " + link);
         }
+    }
+
+    // 设备目录由 FtpSession 以虚拟目录方式提供，这里不再创建 junction；
+    // 同时清理旧版本创建的“设备_*”链接，避免出现重复入口。
+
+    // 清理已经卸载的设备链接（只动本项目创建的“设备_”项）
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(JoinPathW(sharedRoot_, L"设备_*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            std::wstring stale = JoinPathW(sharedRoot_, fd.cFileName);
+            if (RemoveDirectoryW(stale.c_str())) {
+                LogW(L"stale device link removed: " + stale);
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
     }
 }
 
@@ -877,7 +1085,7 @@ void FtpServer::HandleClient(SOCKET s) {
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&sndTo, sizeof(sndTo));
     int nodelay = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof(nodelay));
-    FtpSession session(s, cfg_, sharedRoot_);
+    FtpSession session(s, cfg_, sharedRoot_, dataDir_, HiddenLinkNamesForPeer(dataDir_, PeerIpText(s)));
     session.Run();
     RemoveClient(s);
     closesocket(s);

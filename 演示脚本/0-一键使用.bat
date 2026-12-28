@@ -57,7 +57,7 @@ echo   启动完成喵~
 echo.
 echo   电脑端 FTP：192.168.1.100  端口 2121  用户名 anytime喵~
 echo.
-echo   FTP 密码：已设置喵~
+echo   FTP 密码：K7mQ2pXr（手机 WebUI 里也能看）喵~
 echo.
 echo   手机访问电脑：MT 管理器添加 FTP，地址 ftp://192.168.1.100:2121/喵~
 echo.

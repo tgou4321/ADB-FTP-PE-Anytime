@@ -160,8 +160,13 @@ int RunDaemon(const std::wstring& rootOverride) {
     std::thread mountThread([&manager]() { manager.RunLoop(); });
 
     ULONGLONG lastRetry = 0;
+    ULONGLONG lastLinks = 0;
     while (!g_shutdownRequested.load()) {
         ULONGLONG now = GetTickCount64();
+        if (now - lastLinks >= 15000) {
+            lastLinks = now;
+            ftp.EnsureDriveLinks();
+        }
         if (now - lastRetry >= 5000) {
             lastRetry = now;
             bool desired = false;

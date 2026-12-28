@@ -36,6 +36,8 @@ try {
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+# 不打包：运行日志、挂载运行时副本、已发布的成品包（可重新生成）
+$skipDirs = @('logs', 'data\drive_runtime', 'github发布\release附件', '.git', 'data\drive_runtime\tmp')
 $zip = $null
 $fileCount = 0
 try {
@@ -48,6 +50,8 @@ try {
         foreach ($it in $items) {
             if ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
             if ($it.PSIsContainer) {
+                $relDir = $it.FullName.Substring($base.Length).TrimStart('\')
+                if ($skipDirs -contains $relDir.ToLowerInvariant()) { continue }
                 $stack.Push($it.FullName)
                 continue
             }
@@ -82,6 +86,7 @@ try {
         '',
         '说明：',
         '- config.ini、data、脚本、APK、Magisk 模块和源码都已包含在备份内。',
+        '- 为控制体积，logs、data\drive_runtime、GitHub发布\Release附件 未打包（这些都可以重新生成）。',
         '- 电脑端电脑FTP共享空间里的盘符联接未打包（守护启动后会自动重建 C/D/E/G/I 盘共享入口）。',
         '- 本备份不会卸载 WinFsp 驱动，也不会清理手机里的 APK/模块。'
     ) -join "`r`n"
@@ -111,9 +116,21 @@ try {
     exit 1
 }
 
+# 只保留最近 5 份备份，避免越攒越多
+$removedOld = 0
+try {
+    $oldZips = @(Get-ChildItem -LiteralPath $backupDir -Filter 'ADB-FTP PE Anytime_备份_*.zip' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -Skip 5)
+    foreach ($o in $oldZips) {
+        Remove-Item -LiteralPath $o.FullName -Force -ErrorAction SilentlyContinue
+        $removedOld++
+    }
+} catch { }
+
 $sizeMB = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 1)
 Say ("备份完成，共 {0} 个文件，压缩包约 {1} MB 喵~" -f $fileCount, $sizeMB)
 Say ("备份位置：{0}喵~" -f $zipPath)
 Say '恢复方法：把备份包解压覆盖回原项目目录，然后运行 0-一键使用.bat 或 4-重启服务.bat 即可喵~'
+if ($removedOld -gt 0) { Say ("已自动清理 {0} 个旧备份，最多保留最近 5 份喵~" -f $removedOld) }
 Say '本次备份不会停止服务，也不会修改或删除原项目文件喵~'
 exit 0

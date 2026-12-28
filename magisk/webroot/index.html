@@ -3,84 +3,477 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <title>ADB-FTP PE Anytime</title>
 <style>
 :root {
-  --bg: #0e1117;
-  --card: #161b24;
-  --card2: #1c2330;
-  --line: #283142;
-  --text: #eef2f8;
-  --muted: #8d99ae;
-  --green: #33d69f;
-  --red: #ff5f6d;
-  --amber: #f0b35a;
-  --blue: #5aa9ff;
+  --bg0: #05070d;
+  --bg1: #0b1421;
+  --text: #f6fbff;
+  --muted: #c2d0e1;
+  --accent: #45e0b0;
+  --accent2: #5aa7ff;
+  --on-accent: #04120d;
+  --danger: #ff6b7a;
+  --warn: #f6c46a;
+  --glass-top: rgba(var(--panel-rgb), var(--panel-alpha));
+  --glass-bottom: rgba(var(--panel-rgb2), var(--panel-alpha2));
+  --glass-line: rgba(255,255,255,.22);
+  --glass-inner: rgba(255,255,255,.13);
+  --chip: rgba(255,255,255,.13);
+  --input: rgba(3,8,15,.62);
+  --header-bg: rgba(var(--header-rgb), var(--header-alpha));
+  --panel-rgb: 18,29,45;
+  --panel-rgb2: 8,15,26;
+  --header-rgb: 6,12,21;
+  --panel-alpha: .60;
+  --panel-alpha2: .52;
+  --header-alpha: .57;
+  --status-scrim: rgba(6,12,21,.62);
+  --shadow: 0 18px 48px rgba(0,0,0,.32);
+  --fallback: rgba(10,16,26,.92);
+  --blur: 4px;
+  --glass-blur: 0px;
+}
+html[data-theme="light"] {
+  --bg0: #eaf2f9;
+  --bg1: #f8fbff;
+  --text: #122032;
+  --muted: #405267;
+  --accent: #078a63;
+  --accent2: #1673b8;
+  --danger: #cf3f52;
+  --warn: #a76a12;
+  --glass-top: rgba(var(--panel-rgb), var(--panel-alpha));
+  --glass-bottom: rgba(var(--panel-rgb2), var(--panel-alpha2));
+  --glass-line: rgba(18,32,50,.16);
+  --glass-inner: rgba(255,255,255,.98);
+  --chip: rgba(255,255,255,.75);
+  --input: rgba(255,255,255,.80);
+  --header-bg: rgba(var(--header-rgb), var(--header-alpha));
+  --panel-rgb: 244,249,255;
+  --panel-rgb2: 228,240,251;
+  --header-rgb: 248,252,255;
+  --panel-alpha: .60;
+  --panel-alpha2: .52;
+  --header-alpha: .57;
+  --status-scrim: rgba(244,249,255,.78);
+  --shadow: 0 18px 44px rgba(30,58,90,.18);
+  --fallback: rgba(250,253,255,.94);
+  --blur: 4px;
+  --glass-blur: 0px;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif; }
-body { min-height: 100vh; background: radial-gradient(900px 360px at 50% -80px, rgba(90,169,255,.16), transparent 70%) var(--bg); }
-.wrap { max-width: 560px; margin: 0 auto; padding: 22px 16px 30px; }
-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-.brand h1 { margin: 0; font-size: 21px; letter-spacing: .2px; }
+html { background: var(--bg0); }
+html, body {
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  overflow-x: hidden;
+  font-family: system-ui, -apple-system, "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+body { min-height: 100vh; background: transparent; }
+#wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  background-color: #05070d;
+  background-image:
+    radial-gradient(900px 560px at 12% -2%, rgba(90,167,255,.46), transparent 66%),
+    radial-gradient(720px 520px at 92% 10%, rgba(168,85,247,.34), transparent 68%),
+    radial-gradient(900px 620px at 48% 108%, rgba(69,224,176,.25), transparent 72%),
+    linear-gradient(160deg, #060912 0%, #0a1320 55%, #101b2b 100%);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(var(--blur));
+  transform: scale(1.045) translateZ(0);
+}
+#wallpaper.custom { background-color: #05070d; }
+#statusScrim {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: max(34px, calc(env(safe-area-inset-top, 0px) + 10px));
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--status-scrim) 0%, transparent 100%);
+}
+html.host-fullscreen header { padding-top: max(18px, calc(env(safe-area-inset-top, 0px) + 4px)); }
+html.host-fullscreen #statusScrim { display: none; }
+html.edge-to-edge #statusScrim { display: none; }
+html.blur-off #wallpaper { filter: none; transform: none; }
+#wallpaper[data-preset="dusk"] {
+  background-image:
+    radial-gradient(760px 520px at 10% 0%, rgba(251,113,133,.48), transparent 64%),
+    radial-gradient(720px 520px at 92% 18%, rgba(251,191,36,.28), transparent 66%),
+    radial-gradient(800px 560px at 50% 108%, rgba(124,58,237,.34), transparent 70%),
+    linear-gradient(160deg, #120810 0%, #20101b 52%, #160d1a 100%);
+}
+#wallpaper[data-preset="ocean"] {
+  background-image:
+    radial-gradient(820px 560px at 8% 4%, rgba(34,211,238,.38), transparent 64%),
+    radial-gradient(760px 500px at 94% 16%, rgba(59,130,246,.4), transparent 66%),
+    radial-gradient(820px 580px at 50% 108%, rgba(20,184,166,.26), transparent 72%),
+    linear-gradient(160deg, #04101b 0%, #071c2d 52%, #06151f 100%);
+}
+#wallpaper[data-preset="sakura"] {
+  background-image:
+    radial-gradient(780px 540px at 12% 0%, rgba(244,114,182,.46), transparent 64%),
+    radial-gradient(720px 520px at 90% 14%, rgba(192,132,252,.34), transparent 66%),
+    radial-gradient(820px 560px at 50% 108%, rgba(251,146,60,.2), transparent 72%),
+    linear-gradient(160deg, #140812 0%, #241128 54%, #130b19 100%);
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(3,7,13,.18) 0%, rgba(3,7,13,.46) 48%, rgba(3,7,13,.78) 100%);
+}
+html[data-theme="light"] #wallpaper {
+  background-image:
+    radial-gradient(900px 560px at 12% -2%, rgba(42,132,235,.42), transparent 66%),
+    radial-gradient(720px 520px at 92% 10%, rgba(139,92,246,.21), transparent 68%),
+    radial-gradient(900px 620px at 48% 108%, rgba(14,165,144,.3), transparent 72%),
+    linear-gradient(160deg, #dceafa 0%, #f3f9ff 55%, #d8e8f6 100%);
+}
+html[data-theme="light"] #wallpaper[data-preset="dusk"] {
+  background-image:
+    radial-gradient(760px 520px at 10% 0%, rgba(251,113,133,.3), transparent 64%),
+    radial-gradient(720px 520px at 92% 18%, rgba(251,191,36,.24), transparent 66%),
+    radial-gradient(800px 560px at 50% 108%, rgba(124,58,237,.16), transparent 70%),
+    linear-gradient(160deg, #fff1ec 0%, #fff8ef 52%, #f8e9f4 100%);
+}
+html[data-theme="light"] #wallpaper[data-preset="ocean"] {
+  background-image:
+    radial-gradient(820px 560px at 8% 4%, rgba(34,211,238,.3), transparent 64%),
+    radial-gradient(760px 500px at 94% 16%, rgba(59,130,246,.28), transparent 66%),
+    radial-gradient(820px 580px at 50% 108%, rgba(20,184,166,.2), transparent 72%),
+    linear-gradient(160deg, #e8f7fb 0%, #eef6ff 52%, #e5f3f7 100%);
+}
+html[data-theme="light"] #wallpaper[data-preset="sakura"] {
+  background-image:
+    radial-gradient(780px 540px at 12% 0%, rgba(244,114,182,.28), transparent 64%),
+    radial-gradient(720px 520px at 90% 14%, rgba(192,132,252,.22), transparent 66%),
+    radial-gradient(820px 560px at 50% 108%, rgba(251,146,60,.16), transparent 72%),
+    linear-gradient(160deg, #fff0f7 0%, #fbf2ff 54%, #fff3ea 100%);
+}
+html[data-theme="light"] body::before {
+  background: linear-gradient(180deg, rgba(238,246,255,.03) 0%, rgba(235,244,252,.18) 50%, rgba(222,236,249,.46) 100%);
+}
+html[data-theme="light"] .card::before,
+html[data-theme="light"] .stat::before {
+  background: linear-gradient(120deg, rgba(255,255,255,.88), transparent 30%, transparent 72%, rgba(255,255,255,.36));
+}
+html[data-theme="light"] .brand h1,
+html[data-theme="light"] .state-title {
+  text-shadow: 0 1px 2px rgba(255,255,255,.42);
+}
+html.glass-blur header,
+html.glass-blur .card,
+html.glass-blur .stat,
+html.glass-blur .log {
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+}
+.wrap { max-width: 560px; margin: 0 auto; padding: 0 16px 30px; }
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 -16px 16px;
+  padding: max(30px, calc(env(safe-area-inset-top, 0px) + 10px)) 28px 12px;
+  border: 1px solid var(--glass-line);
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0 0 18px 18px;
+  background: var(--header-bg);
+  box-shadow: 0 10px 28px rgba(0,0,0,.10), inset 0 1px 0 var(--glass-inner);
+}
+.brand { min-width: 0; }
+.brand h1 { margin: 0; font-size: 21px; letter-spacing: .2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 2px 18px rgba(0,0,0,.22); }
 .brand p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
-.badge { border: 1px solid var(--line); background: rgba(255,255,255,.03); color: var(--muted); padding: 5px 9px; border-radius: 999px; font-size: 11px; white-space: nowrap; }
-.card { background: linear-gradient(180deg, rgba(255,255,255,.025), transparent), var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; box-shadow: 0 10px 30px rgba(0,0,0,.22); }
-.warn { display: none; margin-bottom: 12px; border: 1px solid rgba(240,179,90,.4); background: rgba(240,179,90,.09); color: #ffd89e; border-radius: 12px; padding: 11px 13px; font-size: 12px; line-height: 1.6; }
-.hero { padding: 18px; }
+.head-actions { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
+.badge {
+  border: 1px solid var(--glass-line);
+  background: var(--chip);
+  color: var(--muted);
+  padding: 5px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.root-badge { color: var(--warn); border-color: rgba(246,196,106,.45); }
+.theme-btn {
+  border: 1px solid var(--glass-line);
+  background: var(--chip);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 7px 11px;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .18s ease, transform .12s ease;
+}
+.theme-btn:active { transform: scale(.96); }
+.card, .stat, .log {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(145deg, var(--glass-top), var(--glass-bottom));
+  border: 1px solid var(--glass-line);
+  box-shadow: var(--shadow), inset 0 1px 0 var(--glass-inner);
+}
+.card { border-radius: 24px; padding: 17px; }
+.card::before, .stat::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(120deg, rgba(255,255,255,.16), transparent 28%, transparent 72%, rgba(255,255,255,.055));
+  opacity: calc(var(--panel-alpha) * .9);
+}
+.warn {
+  display: none;
+  margin-bottom: 12px;
+  border: 1px solid rgba(246,196,106,.4);
+  background: rgba(246,196,106,.1);
+  color: var(--warn);
+  border-radius: 16px;
+  padding: 11px 13px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.hero { padding: 19px; }
 .hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .eyebrow { color: var(--muted); font-size: 11px; letter-spacing: 1.5px; margin-bottom: 7px; }
-.state-title { font-size: 25px; font-weight: 750; line-height: 1.2; }
+.state-title { font-size: 25px; font-weight: 750; line-height: 1.2; text-shadow: 0 2px 18px rgba(0,0,0,.2); }
 .state-desc { color: var(--muted); font-size: 12.5px; margin-top: 7px; line-height: 1.55; }
-.dot { width: 18px; height: 18px; border-radius: 50%; margin-top: 5px; flex: 0 0 auto; background: #4a5568; box-shadow: 0 0 0 5px rgba(74,85,104,.18); transition: .2s ease; }
-.dot.on { background: var(--green); box-shadow: 0 0 0 5px rgba(51,214,159,.15), 0 0 22px rgba(51,214,159,.55); }
+.dot { width: 18px; height: 18px; border-radius: 50%; margin-top: 5px; flex: 0 0 auto; background: #607086; box-shadow: 0 0 0 5px rgba(96,112,134,.16); transition: .2s ease; }
+.dot.on { background: var(--accent); box-shadow: 0 0 0 5px rgba(69,224,176,.14), 0 0 22px rgba(69,224,176,.5); }
 .dot.off { background: #6b7280; box-shadow: 0 0 0 5px rgba(107,114,128,.16); }
-.dot.warn { background: var(--amber); box-shadow: 0 0 0 5px rgba(240,179,90,.16); }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 5px rgba(246,196,106,.16); }
 .actions { display: flex; gap: 10px; margin-top: 18px; }
-.btn { flex: 1; border: 0; border-radius: 12px; padding: 13px 12px; font-size: 14px; font-weight: 650; color: #07110c; background: var(--green); cursor: pointer; transition: transform .08s ease, opacity .15s ease, filter .15s ease; }
+.btn {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-radius: 14px;
+  padding: 13px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--on-accent);
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  box-shadow: 0 10px 24px rgba(69,224,176,.18), inset 0 1px 0 rgba(255,255,255,.55);
+  cursor: pointer;
+  transition: transform .1s ease, opacity .15s ease, filter .15s ease;
+}
 .btn:active { transform: scale(.985); }
 .btn:disabled { opacity: .5; cursor: default; }
-.btn.danger { color: #21060a; background: var(--red); }
-.btn.ghost { flex: 0 0 auto; padding-left: 16px; padding-right: 16px; color: var(--text); background: var(--card2); border: 1px solid var(--line); }
+.btn.danger { color: #21060a; background: linear-gradient(135deg, var(--danger), #ff9a62); box-shadow: 0 10px 24px rgba(255,107,122,.18), inset 0 1px 0 rgba(255,255,255,.4); }
+.btn.ghost {
+  flex: 0 0 auto;
+  padding-left: 16px;
+  padding-right: 16px;
+  color: var(--text);
+  background: var(--chip);
+  border: 1px solid var(--glass-line);
+  box-shadow: inset 0 1px 0 var(--glass-inner);
+}
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
-.stat { padding: 13px 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); }
+.stat { border-radius: 20px; padding: 13px 14px; }
 .stat span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 5px; }
 .stat strong { display: block; font-size: 17px; font-weight: 700; }
 .stat small { display: block; color: var(--muted); font-size: 11px; margin-top: 3px; }
-.stat small.ok { color: var(--green); }
+.stat small.ok { color: var(--accent); }
 .stat small.bad { color: var(--muted); }
-.log { margin-top: 10px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); padding: 12px 13px; color: var(--muted); font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; min-height: 44px; }
+.log { margin-top: 10px; border-radius: 18px; padding: 12px 13px; color: var(--muted); font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; min-height: 44px; }
 .log.err { color: #ffb4bb; border-color: rgba(255,95,109,.35); background: rgba(255,95,109,.07); }
 .note { margin-top: 10px; color: var(--muted); font-size: 12px; line-height: 1.65; }
-.note b { color: #ccd6e6; font-weight: 650; }
+.note b { color: var(--text); font-weight: 650; }
 .conn { margin-top: 10px; }
 .conn-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .conn-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
 .conn-head span { color: var(--muted); font-size: 11px; }
-.conn-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.conn-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--glass-line); }
 .conn-row:first-of-type { border-top: 0; padding-top: 4px; }
 .conn-label { color: var(--muted); font-size: 11.5px; margin-bottom: 3px; }
 .conn-val { font-size: 15px; font-weight: 650; word-break: break-all; }
 .conn-val.mono { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: .2px; }
-.conn-val.pass { color: var(--amber); }
+.conn-val.pass { color: var(--warn); }
 .conn-val.empty { color: var(--muted); font-weight: 500; font-size: 12.5px; }
-.copy-btn { flex: 0 0 auto; border: 1px solid var(--line); background: var(--card2); color: var(--text); border-radius: 9px; padding: 7px 11px; font-size: 12px; cursor: pointer; }
+.copy-btn {
+  flex: 0 0 auto;
+  border: 1px solid var(--glass-line);
+  background: var(--chip);
+  color: var(--text);
+  border-radius: 11px;
+  padding: 7px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 var(--glass-inner);
+  transition: transform .1s ease, background .15s ease;
+}
 .copy-btn:active { transform: scale(.96); }
 .conn-tip { margin-top: 6px; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
-.conn-tip.warn2 { color: #ffd89e; }
-footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; }
+.conn-tip.warn2 { color: var(--warn); }
+.pc-box { margin-top: 10px; }
+.pc-tools { display: flex; gap: 8px; align-items: center; margin: 8px 0 2px; }
+.pc-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--input);
+  color: var(--text);
+  border: 1px solid var(--glass-line);
+  border-radius: 11px;
+  padding: 9px 10px;
+  font-size: 13px;
+  box-shadow: inset 0 1px 0 var(--glass-inner);
+}
+.pc-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 0; border-top: 1px solid var(--glass-line); }
+.pc-item:first-child { border-top: 0; }
+.pc-item .nm { font-size: 13px; font-weight: 650; }
+.pc-item .meta { color: var(--muted); font-size: 11px; margin-top: 2px; word-break: break-all; }
+.pc-item .st { flex: 0 0 auto; font-size: 11px; padding: 4px 7px; border-radius: 999px; border: 1px solid var(--glass-line); color: var(--muted); }
+.pc-item .st.on { color: var(--accent); border-color: rgba(69,224,176,.4); }
+.pc-item .st.exp { color: var(--warn); border-color: rgba(246,196,106,.4); }
+.look { margin-top: 10px; }
+.look-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.look-actions .copy-btn { flex: 1 1 auto; }
+.look-sub { color: var(--muted); font-size: 11px; margin-top: 12px; }
+.wall-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 7px; }
+.wall-dot {
+  width: 42px;
+  height: 29px;
+  padding: 0;
+  border-radius: 9px;
+  border: 2px solid transparent;
+  background: #0b1421;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 3px 10px rgba(0,0,0,.12);
+  cursor: pointer;
+  transition: transform .12s ease;
+}
+.wall-dot:active { transform: scale(.94); }
+.wall-dot[data-preset="aurora"] { background: linear-gradient(135deg,#172554,#0f766e); }
+.wall-dot[data-preset="dusk"] { background: linear-gradient(135deg,#4c0519,#7c2d12); }
+.wall-dot[data-preset="ocean"] { background: linear-gradient(135deg,#083344,#1e3a8a); }
+.wall-dot[data-preset="sakura"] { background: linear-gradient(135deg,#831843,#6b21a8); }
+.wall-dot[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg0), inset 0 1px 0 rgba(255,255,255,.3); }
+.color-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 7px; }
+.blur-line { display: flex; align-items: center; gap: 10px; margin-top: 7px; }
+.blur-range {
+  flex: 1;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.range-hit {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  margin: -11px 0;
+  touch-action: none;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.range-hit .blur-range { pointer-events: none; }
+.blur-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+  opacity: .72;
+}
+.blur-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--text);
+  border: 2px solid var(--accent);
+  box-shadow: 0 2px 8px rgba(0,0,0,.22);
+}
+.blur-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+  opacity: .72;
+}
+.blur-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text);
+  border: 2px solid var(--accent);
+}
+.blur-val { min-width: 42px; text-align: right; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.look-tip { margin-top: 4px; color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.color-dot {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background: linear-gradient(135deg, var(--c1), var(--c2));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 3px 10px rgba(0,0,0,.15);
+  cursor: pointer;
+  transition: transform .12s ease;
+}
+.color-dot:active { transform: scale(.9); }
+.color-dot[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg0), inset 0 1px 0 rgba(255,255,255,.55); }
+.color-pick {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border: 1px dashed var(--glass-line);
+  border-radius: 50%;
+  background: var(--chip);
+  cursor: pointer;
+  overflow: hidden;
+}
+.color-pick::-webkit-color-swatch-wrapper { padding: 3px; }
+.color-pick::-webkit-color-swatch { border: 0; border-radius: 50%; }
+footer { text-align: center; color: var(--muted); font-size: 11px; margin-top: 18px; }
 .hidden { display: none !important; }
-@media (max-width: 370px) { .grid { grid-template-columns: 1fr; } }
+@media (max-width: 430px) {
+  .webui-badge { display: none; }
+  .brand h1 { font-size: 20px; }
+}
+@media (max-width: 370px) { .grid { grid-template-columns: 1fr; } .brand h1 { font-size: 19px; } .head-actions { gap: 5px; } .badge { padding: 4px 7px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
+<div id="wallpaper" aria-hidden="true"></div>
+<div id="statusScrim" aria-hidden="true"></div>
 <div class="wrap">
   <header>
     <div class="brand">
       <h1>ADB-FTP PE Anytime</h1>
       <p>Magisk 无线 ADB 模块 · by土狗</p>
     </div>
-    <div class="badge">WebUI</div>
+    <div class="head-actions">
+      <button id="btnTheme" class="theme-btn" type="button" aria-label="切换暗夜/晨光液态玻璃">晨光</button>
+      <div id="badgeRoot" class="badge root-badge" style="display:none" title="Root版">Root版</div>
+      <div class="badge webui-badge">WebUI</div>
+    </div>
   </header>
 
   <div id="bridgeWarn" class="warn">
@@ -107,6 +500,68 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
     <div class="stat"><span>守护进程</span><strong id="stWatchdog">-</strong><small id="stWatchdogDesc">-</small></div>
     <div class="stat"><span>设备 Android</span><strong id="stAndroid">-</strong><small id="stSdk">-</small></div>
     <div class="stat"><span>模块版本</span><strong id="stVersion">-</strong><small>ADB-FTP PE Anytime</small></div>
+  </section>
+
+  <section class="card look">
+    <div class="conn-head">
+      <h2>外观</h2>
+      <span id="lookHint">液态玻璃 · 暗夜</span>
+    </div>
+    <div class="look-actions">
+      <button id="btnWallpaper" class="copy-btn" type="button">更换壁纸</button>
+      <button id="btnWallpaperReset" class="copy-btn" type="button">恢复默认</button>
+      <button id="btnFullscreen" class="copy-btn" type="button" aria-pressed="false">全屏：关</button>
+      <input id="wallpaperInput" type="file" accept="image/*" hidden>
+    </div>
+    <div class="look-tip">全屏会隐藏系统状态栏，让壁纸铺满整屏；不支持全屏的宿主会保持原样。</div>
+    <div class="look-sub">壁纸</div>
+    <div id="wallRow" class="wall-row">
+      <button class="wall-dot" type="button" data-preset="aurora" aria-label="极光壁纸" aria-pressed="true" title="极光"></button>
+      <button class="wall-dot" type="button" data-preset="dusk" aria-label="暮色壁纸" aria-pressed="false" title="暮色"></button>
+      <button class="wall-dot" type="button" data-preset="ocean" aria-label="深海壁纸" aria-pressed="false" title="深海"></button>
+      <button class="wall-dot" type="button" data-preset="sakura" aria-label="樱雾壁纸" aria-pressed="false" title="樱雾"></button>
+    </div>
+    <div class="look-sub">主题色</div>
+    <div id="colorRow" class="color-row">
+      <button class="color-dot" type="button" data-c1="#45e0b0" data-c2="#5aa7ff" aria-label="青绿" aria-pressed="true" style="--c1:#45e0b0;--c2:#5aa7ff"></button>
+      <button class="color-dot" type="button" data-c1="#67e8f9" data-c2="#3b82f6" aria-label="海蓝" aria-pressed="false" style="--c1:#67e8f9;--c2:#3b82f6"></button>
+      <button class="color-dot" type="button" data-c1="#c084fc" data-c2="#7c3aed" aria-label="紫罗兰" aria-pressed="false" style="--c1:#c084fc;--c2:#7c3aed"></button>
+      <button class="color-dot" type="button" data-c1="#fb7185" data-c2="#f59e0b" aria-label="蜜桃" aria-pressed="false" style="--c1:#fb7185;--c2:#f59e0b"></button>
+      <button class="color-dot" type="button" data-c1="#a3e635" data-c2="#22c55e" aria-label="青柠" aria-pressed="false" style="--c1:#a3e635;--c2:#22c55e"></button>
+      <button class="color-dot" type="button" data-c1="#fbbf24" data-c2="#fb923c" aria-label="橘金" aria-pressed="false" style="--c1:#fbbf24;--c2:#fb923c"></button>
+      <input id="accentPick" class="color-pick" type="color" value="#45e0b0" aria-label="自定义主题色">
+    </div>
+    <div class="look-sub">壁纸模糊</div>
+    <div class="blur-line">
+      <input id="blurRange" class="blur-range" type="range" min="0" max="16" step="1" value="4" aria-label="壁纸高斯模糊强度">
+      <span id="blurVal" class="blur-val">4px</span>
+    </div>
+    <div class="look-tip">只模糊壁纸；默认 4px，越大越糊，0 = 关闭最省性能。</div>
+    <div class="look-sub">界面模糊（可选）</div>
+    <div class="blur-line">
+      <input id="glassRange" class="blur-range" type="range" min="0" max="12" step="1" value="0" aria-label="界面玻璃模糊强度">
+      <span id="glassVal" class="blur-val">0px</span>
+    </div>
+    <div class="look-tip">0 = 关闭，最省 GPU；调高后卡片会实时磨砂，GPU 也会升高。</div>
+    <div class="look-sub">面板不透明度</div>
+    <div class="blur-line">
+      <input id="panelRange" class="blur-range" type="range" min="0" max="100" step="1" value="60" aria-label="面板不透明度">
+      <span id="panelVal" class="blur-val">60%</span>
+    </div>
+    <div class="look-tip">越高越实，越低越透；太低会看不清字，建议 50–80。</div>
+  </section>
+
+  <section class="card pc-box">
+    <div class="conn-head">
+      <h2>电脑档案</h2>
+      <span id="pcSummary">读取中...</span>
+    </div>
+    <div class="pc-tools">
+      <select id="pcSelect" class="pc-select" aria-label="选择当前电脑"></select>
+      <button id="btnPcSelect" class="copy-btn" type="button">切换</button>
+    </div>
+    <div id="pcList"></div>
+    <div class="conn-tip">每台电脑独立档案，互不覆盖；超过 15 天没有心跳的档案会自动清理。</div>
   </section>
 
   <section class="card conn">
@@ -159,9 +614,481 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
   'use strict';
 
   var MOD = '/data/adb/modules/adbfp_pe_anytime';
-  var state = { disabled: false, watchdog: false, portOpen: false };
+  var state = { disabled: false, watchdog: false, portOpen: false, rootMode: false, rootActive: false, pcs: [], lastStatus: null };
   var busy = false;
   var $ = function (id) { return document.getElementById(id); };
+  var THEME_KEY = 'adbfp_theme';
+  var ACCENT_KEY = 'adbfp_accent';
+  var WALLPAPER_KEY = 'adbfp_wallpaper';
+  var WALLPAPER_PRESET_KEY = 'adbfp_wallpaper_preset';
+  var BLUR_KEY = 'adbfp_blur';
+  var BLUR_TUNED_KEY = 'adbfp_blur_tuned';
+  var GLASS_BLUR_KEY = 'adbfp_glass_blur';
+  var PANEL_ALPHA_KEY = 'adbfp_panel_alpha';
+  var FULLSCREEN_KEY = 'adbfp_fullscreen';
+  var fullscreenOn = false;
+
+  function hostBridge() {
+    return window.ksu || window.KernelSU || null;
+  }
+
+  function updateFullscreenButton() {
+    var btn = $('btnFullscreen');
+    if (!btn) { return; }
+    btn.textContent = fullscreenOn ? '全屏：开' : '全屏：关';
+    btn.setAttribute('aria-pressed', fullscreenOn ? 'true' : 'false');
+  }
+
+  function setHostFullscreen(on) {
+    var k = hostBridge();
+    if (!k || typeof k.fullScreen !== 'function') {
+      toast('当前 WebUI 宿主不支持全屏');
+      return false;
+    }
+    try {
+      k.fullScreen(!!on);
+    } catch (e) {
+      toast('全屏切换失败');
+      return false;
+    }
+    fullscreenOn = !!on;
+    document.documentElement.classList.toggle('host-fullscreen', fullscreenOn);
+    try { localStorage.setItem(FULLSCREEN_KEY, fullscreenOn ? '1' : '0'); } catch (e) {}
+    updateFullscreenButton();
+    return true;
+  }
+
+  function initFullscreen() {
+    var k = hostBridge();
+    var btn = $('btnFullscreen');
+    if (!k) {
+      if (btn) {
+        btn.disabled = true;
+        btn.title = '当前 WebUI 宿主不支持全屏';
+      }
+      initFullscreen.tries = (initFullscreen.tries || 0) + 1;
+      if (initFullscreen.tries < 6) {
+        setTimeout(initFullscreen, 350);
+      }
+      return;
+    }
+    var edge = false;
+    if (typeof k.enableEdgeToEdge === 'function') {
+      try { k.enableEdgeToEdge(true); edge = true; } catch (e) {}
+    }
+    if (edge) {
+      fullscreenOn = false;
+      document.documentElement.classList.add('edge-to-edge');
+      if (btn) {
+        btn.textContent = '已铺满';
+        btn.disabled = true;
+        btn.title = '当前宿主已启用 edge-to-edge，状态栏区域由壁纸覆盖';
+      }
+      return;
+    }
+    var supported = typeof k.fullScreen === 'function';
+    if (btn) {
+      btn.disabled = !supported;
+      btn.title = supported ? '隐藏系统状态栏，让壁纸铺满整屏' : '当前 WebUI 宿主不支持全屏';
+    }
+    if (!supported) { return; }
+    var saved = null;
+    try { saved = localStorage.getItem(FULLSCREEN_KEY); } catch (e) {}
+    if (saved === null || saved === '1') {
+      try {
+        k.fullScreen(true);
+        fullscreenOn = true;
+        document.documentElement.classList.add('host-fullscreen');
+      } catch (e) {}
+    } else if (saved === '0') {
+      try { k.fullScreen(false); } catch (e) {}
+      fullscreenOn = false;
+      document.documentElement.classList.remove('host-fullscreen');
+    }
+    updateFullscreenButton();
+    if (btn && btn.getAttribute('data-fs-bound') !== '1') {
+      btn.setAttribute('data-fs-bound', '1');
+      btn.addEventListener('click', function () {
+        setHostFullscreen(!fullscreenOn);
+      });
+    }
+  }
+
+  function reapplyFullscreen() {
+    var k = hostBridge();
+    if (!fullscreenOn || !k || typeof k.fullScreen !== 'function') { return; }
+    try { k.fullScreen(true); } catch (e) {}
+  }
+
+  function bindRangeTap(range) {
+    if (!range || range.getAttribute('data-tap-bound') === '1') { return; }
+    range.setAttribute('data-tap-bound', '1');
+
+    // 把 range 包进一层透明命中区：原生滑块不再吃触摸，整条轨道点哪改哪，也可以从任意位置拖动。
+    var host = range.parentNode;
+    if (!host || !host.classList || !host.classList.contains('range-hit')) {
+      host = document.createElement('div');
+      host.className = 'range-hit';
+      range.parentNode.insertBefore(host, range);
+      host.appendChild(range);
+    }
+
+    var active = false;
+    var activeId = null;
+
+    function valueFromX(clientX) {
+      var rect = range.getBoundingClientRect();
+      if (!rect.width) { return null; }
+      var min = parseFloat(range.min); if (isNaN(min)) { min = 0; }
+      var max = parseFloat(range.max); if (isNaN(max)) { max = 100; }
+      var step = parseFloat(range.step); if (isNaN(step) || step <= 0) { step = 1; }
+      var thumb = 9;
+      var usable = Math.max(1, rect.width - thumb * 2);
+      var x = Math.max(0, Math.min(usable, clientX - rect.left - thumb));
+      var raw = min + (x / usable) * (max - min);
+      var value = Math.round(raw / step) * step;
+      return Math.max(min, Math.min(max, value));
+    }
+
+    function setFromClientX(clientX) {
+      var value = valueFromX(clientX);
+      if (value == null) { return; }
+      if (Math.abs(value - Number(range.value)) < 0.001) { return; }
+      range.value = String(value);
+      range.dispatchEvent(new Event('input', { bubbles: true }));
+      range.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function clientXOf(e) {
+      if (e.clientX != null) { return e.clientX; }
+      if (e.touches && e.touches[0]) { return e.touches[0].clientX; }
+      if (e.changedTouches && e.changedTouches[0]) { return e.changedTouches[0].clientX; }
+      return null;
+    }
+
+    function start(e) {
+      if (e.button != null && e.button !== 0) { return; }
+      var x = clientXOf(e);
+      if (x == null) { return; }
+      active = true;
+      activeId = e.pointerId != null ? e.pointerId : null;
+      if (activeId != null && host.setPointerCapture) {
+        try { host.setPointerCapture(activeId); } catch (err) {}
+      }
+      setFromClientX(x);
+      if (e.cancelable) { e.preventDefault(); }
+    }
+
+    function move(e) {
+      if (!active) { return; }
+      if (activeId != null && e.pointerId != null && e.pointerId !== activeId) { return; }
+      var x = clientXOf(e);
+      if (x == null) { return; }
+      setFromClientX(x);
+      if (e.cancelable) { e.preventDefault(); }
+    }
+
+    function end(e) {
+      if (activeId != null && e && e.pointerId != null && e.pointerId !== activeId) { return; }
+      active = false;
+      activeId = null;
+    }
+
+    if (window.PointerEvent) {
+      host.addEventListener('pointerdown', start);
+      host.addEventListener('pointermove', move);
+      host.addEventListener('pointerup', end);
+      host.addEventListener('pointercancel', end);
+    } else {
+      host.addEventListener('touchstart', start, { passive: false });
+      host.addEventListener('touchmove', move, { passive: false });
+      host.addEventListener('touchend', end);
+      host.addEventListener('touchcancel', end);
+      host.addEventListener('mousedown', start);
+      host.addEventListener('mousemove', move);
+      host.addEventListener('mouseup', end);
+    }
+  }
+
+  function applyTheme(mode) {
+    var light = mode === 'light';
+    document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+    var btn = $('btnTheme');
+    if (btn) {
+      btn.textContent = light ? '暗夜' : '晨光';
+      btn.title = light ? '切换到暗夜液态玻璃' : '切换到晨光液态玻璃';
+    }
+    var hint = $('lookHint');
+    if (hint) { hint.textContent = light ? '液态玻璃 · 晨光' : '液态玻璃 · 暗夜'; }
+  }
+
+  function validHex(c) {
+    return /^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '';
+  }
+
+  function accentTextColor(hex) {
+    var c = hex.replace('#', '');
+    var r = parseInt(c.substr(0, 2), 16) / 255;
+    var g = parseInt(c.substr(2, 2), 16) / 255;
+    var b = parseInt(c.substr(4, 2), 16) / 255;
+    var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum > 0.62 ? '#04120d' : '#ffffff';
+  }
+
+  function applyAccent(c1, c2) {
+    c1 = validHex(c1) || '#45e0b0';
+    c2 = validHex(c2) || '#5aa7ff';
+    var root = document.documentElement;
+    root.style.setProperty('--accent', c1);
+    root.style.setProperty('--accent2', c2);
+    root.style.setProperty('--on-accent', accentTextColor(c1));
+    var dots = document.querySelectorAll('.color-dot');
+    for (var i = 0; i < dots.length; i++) {
+      var hit = dots[i].getAttribute('data-c1') === c1 && dots[i].getAttribute('data-c2') === c2;
+      dots[i].setAttribute('aria-pressed', hit ? 'true' : 'false');
+    }
+    var pick = $('accentPick');
+    if (pick) { pick.value = c1; }
+  }
+
+  function saveAccent(c1, c2) {
+    try { localStorage.setItem(ACCENT_KEY, c1 + '|' + c2); } catch (e) {}
+  }
+
+  function applyBlur(value) {
+    var n = parseInt(value, 10);
+    if (isNaN(n)) { n = 4; }
+    n = Math.max(0, Math.min(16, n));
+    document.documentElement.style.setProperty('--blur', n + 'px');
+    document.documentElement.classList.toggle('blur-off', n === 0);
+    var range = $('blurRange');
+    if (range) { range.value = String(n); }
+    var label = $('blurVal');
+    if (label) { label.textContent = n + 'px'; }
+  }
+
+  function initBlur() {
+    var saved = null;
+    try {
+      saved = localStorage.getItem(BLUR_KEY);
+      if (saved === '8' && !localStorage.getItem(BLUR_TUNED_KEY)) {
+        saved = '4';
+        localStorage.setItem(BLUR_KEY, '4');
+        localStorage.setItem(BLUR_TUNED_KEY, '1');
+      }
+    } catch (e) {}
+    applyBlur(saved === null ? 4 : saved);
+    var range = $('blurRange');
+    if (!range) { return; }
+    range.addEventListener('input', function () { applyBlur(this.value); });
+    range.addEventListener('change', function () {
+      try {
+        localStorage.setItem(BLUR_KEY, String(this.value));
+        localStorage.setItem(BLUR_TUNED_KEY, '1');
+      } catch (e) {}
+    });
+    bindRangeTap(range);
+  }
+
+  function applyGlassBlur(value) {
+    var n = parseInt(value, 10);
+    if (isNaN(n)) { n = 0; }
+    n = Math.max(0, Math.min(12, n));
+    document.documentElement.style.setProperty('--glass-blur', n + 'px');
+    document.documentElement.classList.toggle('glass-blur', n > 0);
+    var range = $('glassRange');
+    if (range) { range.value = String(n); }
+    var label = $('glassVal');
+    if (label) { label.textContent = n + 'px'; }
+  }
+
+  function initGlassBlur() {
+    var saved = null;
+    try { saved = localStorage.getItem(GLASS_BLUR_KEY); } catch (e) {}
+    applyGlassBlur(saved === null ? 0 : saved);
+    var range = $('glassRange');
+    if (!range) { return; }
+    range.addEventListener('input', function () { applyGlassBlur(this.value); });
+    range.addEventListener('change', function () {
+      try { localStorage.setItem(GLASS_BLUR_KEY, String(this.value)); } catch (e) {}
+    });
+    bindRangeTap(range);
+  }
+
+  function applyPanelAlpha(value) {
+    var n = parseInt(value, 10);
+    if (isNaN(n)) { n = 60; }
+    n = Math.max(0, Math.min(100, n));
+    var a = n / 100;
+    var root = document.documentElement;
+    root.style.setProperty('--panel-alpha', a.toFixed(3));
+    root.style.setProperty('--panel-alpha2', (a * 0.86).toFixed(3));
+    root.style.setProperty('--header-alpha', (a * 0.95).toFixed(3));
+    var range = $('panelRange');
+    if (range) { range.value = String(n); }
+    var label = $('panelVal');
+    if (label) { label.textContent = n + '%'; }
+  }
+
+  function initPanelAlpha() {
+    var saved = null;
+    try { saved = localStorage.getItem(PANEL_ALPHA_KEY); } catch (e) {}
+    applyPanelAlpha(saved === null ? 60 : saved);
+    var range = $('panelRange');
+    if (!range) { return; }
+    range.addEventListener('input', function () { applyPanelAlpha(this.value); });
+    range.addEventListener('change', function () {
+      try { localStorage.setItem(PANEL_ALPHA_KEY, String(this.value)); } catch (e) {}
+    });
+    bindRangeTap(range);
+  }
+
+  function initAccent() {
+    var saved = '';
+    try { saved = localStorage.getItem(ACCENT_KEY) || ''; } catch (e) {}
+    var parts = saved.split('|');
+    applyAccent(parts[0], parts[1]);
+    var dots = document.querySelectorAll('.color-dot');
+    for (var i = 0; i < dots.length; i++) {
+      dots[i].addEventListener('click', function () {
+        var c1 = this.getAttribute('data-c1');
+        var c2 = this.getAttribute('data-c2');
+        applyAccent(c1, c2);
+        saveAccent(c1, c2);
+      });
+    }
+    var pick = $('accentPick');
+    if (pick) {
+      pick.addEventListener('change', function () {
+        var c = validHex(this.value);
+        if (!c) { return; }
+        applyAccent(c, c);
+        saveAccent(c, c);
+      });
+    }
+  }
+
+  function applyWallpaper(data, preset) {
+    var el = $('wallpaper');
+    if (!el) { return; }
+    var dots = document.querySelectorAll('.wall-dot');
+    if (data) {
+      el.style.backgroundImage = 'url("' + data + '")';
+      el.classList.add('custom');
+      el.removeAttribute('data-preset');
+      for (var i = 0; i < dots.length; i++) { dots[i].setAttribute('aria-pressed', 'false'); }
+      return;
+    }
+    el.style.backgroundImage = '';
+    el.classList.remove('custom');
+    preset = preset || 'aurora';
+    el.setAttribute('data-preset', preset);
+    for (var j = 0; j < dots.length; j++) {
+      dots[j].setAttribute('aria-pressed', dots[j].getAttribute('data-preset') === preset ? 'true' : 'false');
+    }
+  }
+
+  function saveWallpaper(data, preset) {
+    try {
+      if (data) {
+        localStorage.setItem(WALLPAPER_KEY, data);
+        localStorage.removeItem(WALLPAPER_PRESET_KEY);
+      } else {
+        localStorage.removeItem(WALLPAPER_KEY);
+        if (preset) { localStorage.setItem(WALLPAPER_PRESET_KEY, preset); }
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function handleWallpaperFile(file) {
+    if (!file || !/^image\//.test(file.type || '')) { return; }
+    var reader = new FileReader();
+    reader.onload = function (ev) {
+      var img = new Image();
+      img.onload = function () {
+        var max = 1600;
+        var scale = Math.min(1, max / Math.max(img.width, img.height));
+        var w = Math.max(1, Math.round(img.width * scale));
+        var h = Math.max(1, Math.round(img.height * scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        var data = canvas.toDataURL('image/jpeg', 0.82);
+        applyWallpaper(data, '');
+        if (!saveWallpaper(data, '')) {
+          toast('壁纸已应用，但图片太大没存住；下次打开会恢复默认');
+        } else {
+          toast('壁纸已更换');
+        }
+      };
+      img.onerror = function () { toast('这张图片读不出来，换一张试试'); };
+      img.src = ev.target.result;
+    };
+    reader.onerror = function () { toast('读取图片失败'); };
+    reader.readAsDataURL(file);
+  }
+
+  function initWallpaper() {
+    var saved = '';
+    var savedPreset = 'aurora';
+    try {
+      saved = localStorage.getItem(WALLPAPER_KEY) || '';
+      savedPreset = localStorage.getItem(WALLPAPER_PRESET_KEY) || 'aurora';
+    } catch (e) {}
+    if (saved) { applyWallpaper(saved, ''); }
+    else { applyWallpaper('', savedPreset); }
+    var btn = $('btnWallpaper');
+    var input = $('wallpaperInput');
+    if (btn && input) {
+      btn.addEventListener('click', function () { input.click(); });
+      input.addEventListener('change', function () {
+        if (this.files && this.files[0]) { handleWallpaperFile(this.files[0]); }
+        this.value = '';
+      });
+    }
+    var dots = document.querySelectorAll('.wall-dot');
+    for (var i = 0; i < dots.length; i++) {
+      dots[i].addEventListener('click', function () {
+        var preset = this.getAttribute('data-preset') || 'aurora';
+        applyWallpaper('', preset);
+        saveWallpaper('', preset);
+        toast('壁纸已更换');
+      });
+    }
+    var reset = $('btnWallpaperReset');
+    if (reset) {
+      reset.addEventListener('click', function () {
+        applyWallpaper('', 'aurora');
+        saveWallpaper('', 'aurora');
+        applyAccent('#45e0b0', '#5aa7ff');
+        saveAccent('#45e0b0', '#5aa7ff');
+        applyBlur(4);
+        try { localStorage.setItem(BLUR_KEY, '4'); localStorage.setItem(BLUR_TUNED_KEY, '1'); } catch (e) {}
+        applyGlassBlur(0);
+        try { localStorage.setItem(GLASS_BLUR_KEY, '0'); } catch (e) {}
+        applyPanelAlpha(60);
+        try { localStorage.setItem(PANEL_ALPHA_KEY, '60'); } catch (e) {}
+        toast('已恢复默认外观');
+      });
+    }
+  }
+
+  function initTheme() {
+    var saved = '';
+    try { saved = localStorage.getItem(THEME_KEY) || ''; } catch (e) {}
+    applyTheme(saved === 'light' ? 'light' : 'dark');
+    var btn = $('btnTheme');
+    if (btn) {
+      btn.addEventListener('click', function () {
+        var next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        applyTheme(next);
+        try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+      });
+    }
+  }
 
   function bridge() {
     return window.ksu || window.KernelSU || window.kernelsu || null;
@@ -228,6 +1155,101 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
     return data;
   }
 
+  function parsePcBlocks(text) {
+    var list = [];
+    String(text || '').split('---PC---').forEach(function (block) {
+      if (block.indexOf('PC_ID=') < 0) { return; }
+      list.push(parseStatus(block));
+    });
+    return list;
+  }
+
+  function ageText(sec) {
+    var n = Number(sec) || 0;
+    if (n <= 0) { return '从未心跳'; }
+    if (n < 120) { return '刚刚'; }
+    if (n < 3600) { return Math.floor(n / 60) + ' 分钟前'; }
+    if (n < 86400) { return Math.floor(n / 3600) + ' 小时前'; }
+    return Math.floor(n / 86400) + ' 天前';
+  }
+
+  function pcStatus(p) {
+    if (p.EXPIRED === '1') { return { cls: 'exp', text: '已过期' }; }
+    if (p.ONLINE === '1') { return { cls: 'on', text: '在线' }; }
+    return { cls: '', text: '离线' };
+  }
+
+  function renderPcs(list, selected) {
+    var sel = $('pcSelect');
+    var box = $('pcList');
+    var summary = $('pcSummary');
+    if (!sel || !box || !summary) { return; }
+    sel.innerHTML = '';
+    box.innerHTML = '';
+    if (!list.length) {
+      summary.textContent = '暂无档案';
+      var empty = document.createElement('div');
+      empty.className = 'conn-tip';
+      empty.textContent = '电脑端运行一次 4-重启服务.bat，就会在这里生成这台电脑的档案。';
+      box.appendChild(empty);
+      return;
+    }
+    summary.textContent = list.length + ' 台';
+    list.forEach(function (p) {
+      var st = pcStatus(p);
+      var name = p.PC_NAME || p.PC_ID || '未命名电脑';
+      var opt = document.createElement('option');
+      opt.value = p.PC_ID;
+      opt.textContent = name + ' · ' + st.text;
+      if (p.PC_ID === selected) { opt.selected = true; }
+      sel.appendChild(opt);
+
+      var row = document.createElement('div');
+      row.className = 'pc-item';
+      var left = document.createElement('div');
+      var nm = document.createElement('div');
+      nm.className = 'nm';
+      nm.textContent = name;
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      var addr = p.PC_IP ? (p.PC_IP + (p.FTP_PORT ? (':' + p.FTP_PORT) : '')) : '未记录地址';
+      meta.textContent = addr + ' · ' + ageText(p.AGE_SECONDS);
+      left.appendChild(nm);
+      left.appendChild(meta);
+      var badge = document.createElement('span');
+      badge.className = 'st ' + st.cls;
+      badge.textContent = st.text;
+      row.appendChild(left);
+      row.appendChild(badge);
+      box.appendChild(row);
+    });
+  }
+
+  function refreshPcs() {
+    return execRoot('sh ' + MOD + '/control.sh pcs').then(function (r) {
+      if (r.code !== 0) { throw new Error((r.stderr || r.stdout || ('退出码 ' + r.code)).trim()); }
+      var list = parsePcBlocks(r.stdout);
+      state.pcs = list;
+      var selected = state.lastStatus && state.lastStatus.PC_ID ? state.lastStatus.PC_ID : '';
+      renderPcs(list, selected);
+    }).catch(function () {
+      var summary = $('pcSummary');
+      if (summary) { summary.textContent = '读取失败'; }
+    });
+  }
+
+  function applyPc(p) {
+    var base = state.lastStatus || {};
+    var d = {};
+    for (var k in base) { if (Object.prototype.hasOwnProperty.call(base, k)) { d[k] = base[k]; } }
+    d.PC_IP = p.PC_IP || '';
+    d.FTP_PORT = p.FTP_PORT || '';
+    d.FTP_USER = p.FTP_USER || '';
+    d.FTP_PASSWORD = p.FTP_PASSWORD || '';
+    d.PC_INFO_UPDATED = p.UPDATED || '';
+    applyConn(d);
+  }
+
   function setLog(msg, isErr) {
     var el = $('log');
     el.textContent = msg;
@@ -236,6 +1258,15 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
 
   function copyText(text) {
     if (!text) { return; }
+    // 宿主如果提供了原生剪贴板接口（双模式 APK），优先用宿主复制，避免旧 WebView 不支持 execCommand
+    try {
+      var host = hostBridge();
+      if (host && typeof host.copyText === 'function') {
+        host.copyText(String(text));
+        toast('已复制');
+        return;
+      }
+    } catch (e) {}
     function fallback() {
       try {
         var ta = document.createElement('textarea');
@@ -312,7 +1343,7 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
       tip.textContent = '还没收到电脑端的连接信息：在电脑上运行 4-重启服务.bat 后再点刷新即可同步。';
       tip.className = 'conn-tip warn2';
     } else {
-      tip.textContent = '手机与电脑需在同一个 Wi-Fi / 局域网内；连接信息由电脑端同步，仅保存在手机模块目录。';
+      tip.textContent = '手机与电脑需在同一个 Wi-Fi / 局域网内；连接信息由电脑端同步，仅保存在手机的安全目录。';
       tip.className = 'conn-tip';
     }
   }
@@ -352,6 +1383,7 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
       btn.className = 'btn danger';
     }
 
+    if (state.rootMode) { desc.textContent = 'Root版 · ' + desc.textContent; }
     $('stWatchdog').textContent = state.watchdog ? '运行中' : '未运行';
     $('stWatchdogDesc').textContent = state.watchdogPid ? ('PID ' + state.watchdogPid) : (state.disabled ? '已随开关关闭' : '等待或未启动');
     $('stWatchdogDesc').className = state.watchdog ? 'ok' : 'bad';
@@ -365,16 +1397,22 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
         throw new Error((r.stderr || r.stdout || ('退出码 ' + r.code)).trim());
       }
       var d = parseStatus(r.stdout);
+      state.lastStatus = d;
       state.disabled = d.DISABLED === '1';
       state.watchdog = d.WATCHDOG === '1';
       state.watchdogPid = d.WATCHDOG_PID || '';
       state.portOpen = d.PORT_OPEN === '1';
+      state.rootMode = d.ADB_ROOT_MODE === '1';
+      state.rootActive = d.ADB_ROOT_ACTIVE === '1';
+      $('badgeRoot').style.display = state.rootMode ? '' : 'none';
+      $('badgeRoot').title = state.rootActive ? 'Root版：adbd 已以 root 运行' : 'Root版：等待 adbd 以 root 重启';
       $('stPortNum').textContent = d.PORT || '5555';
       $('stAndroid').textContent = d.ANDROID_RELEASE ? ('Android ' + d.ANDROID_RELEASE) : '-';
       $('stSdk').textContent = d.ANDROID_SDK ? ('SDK ' + d.ANDROID_SDK) : '-';
       $('stVersion').textContent = d.MODULE_VERSION || '-';
       applyConn(d);
       applyState();
+      refreshPcs();
       if (showLog) {
         setLog(state.disabled
           ? '已关闭无线 ADB 5555，守护进程停止。'
@@ -415,7 +1453,7 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
   }
 
   function init() {
-    var copyBtns = document.querySelectorAll('.copy-btn');
+    var copyBtns = document.querySelectorAll('.copy-btn[data-copy]');
     for (var i = 0; i < copyBtns.length; i++) {
       copyBtns[i].addEventListener('click', function () {
         var id = this.getAttribute('data-copy');
@@ -436,8 +1474,48 @@ footer { text-align: center; color: #5d697a; font-size: 11px; margin-top: 18px; 
     $('btnRefresh').disabled = false;
     $('btnRefresh').addEventListener('click', function () { if (!busy) { refresh(false); } });
     $('btnToggle').addEventListener('click', doToggle);
+    var pcSel = $('pcSelect');
+    if (pcSel) {
+      pcSel.addEventListener('change', function () {
+        var id = pcSel.value;
+        for (var i = 0; i < state.pcs.length; i++) {
+          if (state.pcs[i].PC_ID === id) { applyPc(state.pcs[i]); break; }
+        }
+      });
+    }
+    var pcBtn = $('btnPcSelect');
+    if (pcBtn) {
+      pcBtn.addEventListener('click', function () {
+        var id = pcSel ? pcSel.value : '';
+        if (!id || busy) { return; }
+        busy = true;
+        setLog('正在切换电脑档案...', false);
+        execRoot('sh ' + MOD + '/control.sh select ' + id).then(function (r) {
+          if (r.code !== 0) { throw new Error((r.stderr || r.stdout || ('退出码 ' + r.code)).trim()); }
+          busy = false;
+          return refresh(true);
+        }).catch(function (e) {
+          busy = false;
+          setLog('切换失败：' + (e && e.message ? e.message : e), true);
+        });
+      });
+    }
     refresh(false);
   }
+
+  initTheme();
+  initAccent();
+  initBlur();
+  initGlassBlur();
+  initPanelAlpha();
+  initFullscreen();
+  window.addEventListener('pageshow', reapplyFullscreen);
+  window.addEventListener('load', reapplyFullscreen);
+  document.addEventListener('pointerdown', reapplyFullscreen, { once: true, passive: true });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { reapplyFullscreen(); }
+  });
+  initWallpaper();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

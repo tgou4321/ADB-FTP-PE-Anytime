@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)]
     [string]$BaseDir,
     [switch]$Unregister
@@ -7,10 +7,11 @@
 $base = (Resolve-Path -LiteralPath $BaseDir).Path
 $taskNames = @(
     'ADB-FTP PE Anytime - Daemon',
+    'ADB-FTP PE Anytime - Heartbeat',
     'ADB-FTP PE Anytime - FTP',
     'ADB-FTP PE Anytime - Mount',
-    'K70Pro_FTP_Guard',
-    'K70Pro_Mount_Guard'
+    'ADB-FTP_FTP_Guard',
+    'ADB-FTP_Mount_Guard'
 )
 
 foreach ($name in $taskNames) {

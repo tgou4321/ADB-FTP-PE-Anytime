@@ -63,6 +63,7 @@ if exist "%BASE%\data\ftp_info.txt" (
     )
 )
 if not defined PC_IP set "PC_IP=电脑局域网IP"
+if "%PC_IP%"=="127.0.0.1" set "PC_IP=未取到局域网IP（请重跑一次或检查网络）"
 echo.
 echo ============================================================
 echo.
@@ -71,9 +72,9 @@ echo.
 echo   电脑端 FTP：%PC_IP%  端口 %FTP_PORT%  用户名 %FTP_USER%喵~
 echo.
 if defined FTP_PASSWORD (
-    echo   FTP 密码：已设置喵~
+    echo   FTP 密码：%FTP_PASSWORD%（手机 WebUI 里也能看）喵~
 ) else (
-    echo   FTP 密码：无密码（留空）喵~
+    echo   FTP 密码：未设置，建议运行 1-初始化配置.bat 设一个喵~
 )
 echo.
 echo   手机访问电脑：MT 管理器添加 FTP，地址 ftp://%PC_IP%:%FTP_PORT%/喵~

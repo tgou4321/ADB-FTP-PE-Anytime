@@ -1,27 +1,47 @@
 # 本机配置与运行时数据
 config.ini
+config.local.ini
+*.local.ini
 data/
 logs/
 电脑端/
 ADB-FTP PE Anytime_备份/
 备份/
+legacy_backup/
+pc_id.ini
+drive_names.ini
+endpoints.txt
+ftp_info.txt
+mounts.ini
+mounts_status.txt
+children.ini
+rename_state.txt
+*.img
 
 # 大型第三方组件与编译成品（请通过 Releases 提供）
 tools/
 bin/
-legacy_backup/
 *.zip
 *.msi
 *.exe
 *.dll
+*.apk
 *.log
+
+# 本地截图 / 壁纸（避免泄露设备名、IP、密码；docs/images 下可放干净截图）
+说明/
+本地截图_*
+Screenshot_*
+*.img
 
 # Android 构建产物
 android-app/.gradle/
 android-app/**/build/
 android-app/local.properties
 
-# 系统与编辑器文件
+# 编辑器与系统文件
+.vscode/
+.idea/
 Thumbs.db
 desktop.ini
 .DS_Store

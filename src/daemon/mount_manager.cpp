@@ -88,6 +88,7 @@ MountManager::MountManager(const Config& cfg, const std::wstring& rootDir)
     dotnetRoot_ = JoinPathW(rootDir_, L"tools\\dotnet9");
     LoadMappings();
     LoadEndpoints();
+    DeleteFileW(JoinPathW(dataDir_, L"rename_state.txt").c_str());
 }
 
 MountManager::~MountManager() {
@@ -117,6 +118,21 @@ void MountManager::SaveMappings() {
     }
     WriteFileAllW(JoinPathW(dataDir_, L"mounts.ini"), out);
     mappingsDirty_ = false;
+}
+
+void MountManager::LoadDriveNames() {
+    driveNames_.clear();
+    std::string raw;
+    if (!ReadFileAllW(JoinPathW(dataDir_, L"drive_names.ini"), raw)) return;
+    for (auto line : SplitLinesA(raw)) {
+        line = TrimA(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::wstring key = ToLowerW(TrimW(Utf8ToWide(line.substr(0, eq))));
+        std::wstring name = TrimW(Utf8ToWide(line.substr(eq + 1)));
+        if (!key.empty() && !name.empty()) driveNames_[key] = name;
+    }
 }
 
 void MountManager::LoadEndpoints() {
@@ -235,11 +251,26 @@ MountManager::InfoCache MountManager::QueryDeviceInfo(const RawDevice& dev, bool
         std::string vendor = getLine(4);
         std::string odm = getLine(5);
         std::string model = getLine(6);
+        // Android 10/LineageOS 上 settings 服务未就绪时可能返回
+        // "cmd: Can't find service: settings"，不能把它当设备名/序列号。
+        auto badShellLine = [](const std::string& v) -> bool {
+            std::string low = ToLowerA(v);
+            if (low.rfind("cmd:", 0) == 0) return true;
+            if (low.rfind("error:", 0) == 0) return true;
+            if (low.find("can't find service") != std::string::npos) return true;
+            if (low.find("not found") != std::string::npos) return true;
+            return false;
+        };
+        auto goodLine = [&](const std::string& v) -> bool {
+            return !IsPlaceholderA(v) && !badShellLine(v);
+        };
+        if (!goodLine(s1)) s1.clear();
+        if (!goodLine(s2)) s2.clear();
         std::string hw = !IsPlaceholderA(s1) ? s1 : (!IsPlaceholderA(s2) ? s2 : dev.serial);
         std::string cands[5] = {devName, market, vendor, odm, model};
         std::string friendly;
         for (int i = 0; i < 5; ++i) {
-            if (!IsPlaceholderA(cands[i])) { friendly = cands[i]; break; }
+            if (goodLine(cands[i])) { friendly = cands[i]; break; }
         }
         if (IsPlaceholderA(friendly) && !IsPlaceholderA(dev.model)) friendly = dev.model;
         if (IsPlaceholderA(friendly)) friendly = dev.serial;
@@ -275,6 +306,8 @@ std::vector<MountManager::Group> MountManager::BuildGroups(const std::vector<Raw
             g.key = key;
             g.hwDisplay = ic.hwSerial.empty() ? Utf8ToWide(dev.serial) : ic.hwSerial;
             g.label = ic.label;
+            auto nit = driveNames_.find(key);
+            if (nit != driveNames_.end() && !nit->second.empty()) g.label = nit->second;
             g.model = Utf8ToWide(dev.model);
             g.chosen = dev;
             g.usb = !dev.network;
@@ -291,6 +324,8 @@ std::vector<MountManager::Group> MountManager::BuildGroups(const std::vector<Raw
                 g.hwDisplay = ic.hwSerial.empty() ? Utf8ToWide(dev.serial) : ic.hwSerial;
                 g.model = Utf8ToWide(dev.model);
             }
+            auto nit = driveNames_.find(key);
+            if (nit != driveNames_.end() && !nit->second.empty()) g.label = nit->second;
         }
     }
     return groups;
@@ -415,8 +450,33 @@ bool MountManager::EnsureRuntime(const std::wstring& runtimeDir, const std::wstr
     return true;
 }
 
+bool MountManager::ChildDriveBusy(ChildProc& c, ULONGLONG now) {
+    if (!c.process) return false;
+    IO_COUNTERS io{};
+    if (GetProcessIoCounters(c.process, &io)) {
+        ULONGLONG dr = io.ReadTransferCount > c.lastIoRead ? io.ReadTransferCount - c.lastIoRead : 0;
+        ULONGLONG dw = io.WriteTransferCount > c.lastIoWrite ? io.WriteTransferCount - c.lastIoWrite : 0;
+        c.lastIoRead = io.ReadTransferCount;
+        c.lastIoWrite = io.WriteTransferCount;
+        // 空闲时 AdbDrive 只有几十到几百字节心跳；512 KB/轮以上视为真有文件读写
+        if (dr + dw >= 512ULL * 1024ULL) c.lastActiveMs = now;
+    }
+    return c.lastActiveMs != 0 && now - c.lastActiveMs < 6000ULL;
+}
+
+void MountManager::WriteRenameState(const std::wstring& phase, const std::wstring& drive,
+                                    const std::wstring& name) {
+    if (phase == L"done") renameDoneAt_ = GetTickCount64();
+    if (phase != L"done") renameDoneAt_ = 0;
+    renamePhase_ = phase;
+    std::string text = WideToUtf8(phase) + "|" + WideToUtf8(drive) + "|" + WideToUtf8(name) + "\r\n";
+    WriteFileAllW(JoinPathW(dataDir_, L"rename_state.txt"), text);
+}
+
 bool MountManager::StartChild(const Group& g, const std::wstring& mount, ChildProc& out) {
-    std::wstring runtimeDir = JoinPathW(runtimeRoot_, BashSafeKey(g.key));
+    std::wstring labelTag;
+    for (wchar_t c : g.label) labelTag += std::to_wstring((unsigned)c) + L"_";
+    std::wstring runtimeDir = JoinPathW(runtimeRoot_, BashSafeKey(g.key) + L"_" + labelTag);
     if (!EnsureRuntime(runtimeDir, g.label)) return false;
     std::wstring runExe = JoinPathW(runtimeDir, L"AdbDrive.exe");
     if (!FileExistsW(runExe)) return false;
@@ -470,6 +530,12 @@ bool MountManager::StartChild(const Group& g, const std::wstring& mount, ChildPr
     out.serialAdb = g.chosen.serial;
     out.label = g.label;
     out.startMs = GetTickCount64();
+    out.lastActiveMs = out.startMs;
+    IO_COUNTERS startIo{};
+    if (GetProcessIoCounters(pi.hProcess, &startIo)) {
+        out.lastIoRead = startIo.ReadTransferCount;
+        out.lastIoWrite = startIo.WriteTransferCount;
+    }
     out.mounted = false;
     LogW(L"drive-label: " + g.label + L" [" + g.hwDisplay + L"]");
     return true;
@@ -608,6 +674,12 @@ void MountManager::WriteStatus(const std::vector<std::string>& lines) {
 
 void MountManager::Step() {
     EnsureDirTreeW(dataDir_);
+    if (renameDoneAt_ != 0 && GetTickCount64() - renameDoneAt_ > 4000ULL) {
+        renameDoneAt_ = 0;
+        renamePhase_.clear();
+        DeleteFileW(JoinPathW(dataDir_, L"rename_state.txt").c_str());
+    }
+    LoadDriveNames();
     if (!FileExistsW(adbPath_)) {
         LogW(L"adb.exe not found: " + adbPath_);
         WriteStatus({"|-|-|waiting-for-device"});
@@ -677,14 +749,45 @@ void MountManager::Step() {
         desired[g.key] = d;
     }
 
+    for (auto& kv : children_) ChildDriveBusy(kv.second, now);
+
     // Stop children that are no longer desired or whose endpoint/mount changed.
     for (auto it = children_.begin(); it != children_.end();) {
         auto dit = desired.find(it->first);
-        bool keep = dit != desired.end() &&
+        bool baseKeep = dit != desired.end() &&
                     IEqualsW(dit->second.mount, it->second.mount) &&
                     IEqualsA(dit->second.serialAdb, it->second.serialAdb);
+        bool labelChanged = baseKeep && !IEqualsW(dit->second.label, it->second.label);
+        bool ioBusy = it->second.lastActiveMs != 0 && now - it->second.lastActiveMs < 6000ULL;
+        bool keep = baseKeep && !labelChanged;
+        if (baseKeep && labelChanged && (g_activeTransfers.load() > 0 || ioBusy)) {
+            // 新名字要重挂驱动才会生效；传输/盘内读写中先不动，等空闲再重挂
+            keep = true;
+            WriteRenameState(L"pending", it->second.mount, dit->second.label);
+            if (renameDeferLogged_.insert(it->first).second) {
+                LogW(L"rename deferred until transfer done: " + it->second.mount);
+            }
+        } else if (!labelChanged) {
+            renameDeferLogged_.erase(it->first);
+        }
         if (!keep) {
+            if (labelChanged && baseKeep) {
+                ULONGLONG now2 = GetTickCount64();
+                ChildDriveBusy(it->second, now2);
+                bool busyNow = g_activeTransfers.load() > 0 ||
+                               (it->second.lastActiveMs != 0 && now2 - it->second.lastActiveMs < 6000ULL);
+                if (busyNow) {
+                    WriteRenameState(L"pending", it->second.mount, dit->second.label);
+                    if (renameDeferLogged_.insert(it->first).second) {
+                        LogW(L"rename deferred until transfer done: " + it->second.mount);
+                    }
+                    ++it;
+                    continue;
+                }
+            }
+            if (labelChanged) WriteRenameState(L"applying", it->second.mount, dit->second.label);
             TerminateChild(it->second, true);
+            renameDeferLogged_.erase(it->first);
             it = children_.erase(it);
             SaveChildrenFile();
         } else {
@@ -709,6 +812,7 @@ void MountManager::Step() {
         auto cit = children_.find(g.key);
         if (cit != children_.end()) {
             ChildProc& c = cit->second;
+            ChildDriveBusy(c, now);
             DWORD w = c.process ? WaitForSingleObject(c.process, 0) : WAIT_OBJECT_0;
             if (w == WAIT_OBJECT_0) {
                 LogW(L"drive-exited:" + mount + L" [" + Utf8ToWide(c.serialAdb) + L"]");
@@ -722,6 +826,9 @@ void MountManager::Step() {
                         c.mounted = true;
                         NotifyDriveChange(driveRoot, true);
                         LogW(L"mounted:" + mount + L" [" + Utf8ToWide(c.serialAdb) + L" " + c.label + L"]");
+                        if (renamePhase_ == L"applying" && IEqualsW(c.label, ds.label)) {
+                            WriteRenameState(L"done", mount, c.label);
+                        }
                     }
                     conflictCounts_.erase(g.key);
                     status.push_back(WideToUtf8(g.hwDisplay) + "|" + WideToUtf8(mount) + "|" + WideToUtf8(g.model) + "|mounted");
@@ -802,11 +909,15 @@ void MountManager::RunLoop() {
 }
 
 void MountManager::Shutdown() {
-    if (children_.empty()) return;
+    renamePhase_.clear();
+    renameDoneAt_ = 0;
+    DeleteFileW(JoinPathW(dataDir_, L"rename_state.txt").c_str());
     for (auto& kv : children_) {
         TerminateChild(kv.second, true);
     }
     children_.clear();
     ClearChildrenFile();
+    // 守护进程退出后不要再把旧的 mounted 记录留给前端
+    WriteStatus({"|-|-|stopped"});
     LogW(L"mount manager stopped");
 }

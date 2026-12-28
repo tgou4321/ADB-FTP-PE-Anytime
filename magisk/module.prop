@@ -1,6 +1,6 @@
 id=adbfp_pe_anytime
-name=ADB-FTP PE Anytime
-version=v2.1.0
-versionCode=8
+name=ADB-FTP PE Anytime (ADB版)
+version=v2.2.9
+versionCode=18
 author=土狗
-description=ADB-FTP PE Anytime 设备与电脑互通 by土狗（WebUI 可看连接信息）
+description=ADB-FTP PE Anytime 设备与电脑互通 by土狗（ADB版 · adbd 以 shell 运行 · 多电脑档案/心跳 · 液态玻璃 WebUI · 高对比 · 面板透明度可调 · 整条滑杆可点 · 状态栏铺满）
