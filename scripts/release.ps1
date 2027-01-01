@@ -477,7 +477,7 @@ $report.Add("脱敏检查：全部通过")
 Write-Step "打包并生成发布附件"
 New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
 $pkgZipName = "ADB-FTP-PE-Anytime_v$Version.zip"
-$srcZipName = "ADB-FTP-PE-Anytime_源码_脱敏_v$Version.zip"
+$srcZipName = "ADB-FTP-PE-Anytime_Source_v$Version.zip"
 $pkgZip = Join-Path $releaseRoot $pkgZipName
 $srcZip = Join-Path $releaseRoot $srcZipName
 foreach ($z in @($pkgZip, $srcZip)) {
@@ -521,9 +521,9 @@ foreach ($a in $mobileAssets) {
 $assetRows.Insert(0, [pscustomobject]@{ Name = $pkgZipName; Path = $pkgZip; Note = '完整运行包（脱敏，含三个 v' + $Version + ' 电脑端 exe）' })
 $assetRows.Insert(1, [pscustomobject]@{ Name = $srcZipName; Path = $srcZip; Note = '公开源码树（脱敏，可解压覆盖仓库）' })
 
-$releaseNotesDst = Join-Path $releaseRoot "Release正文_v$Version.md"
+$releaseNotesDst = Join-Path $releaseRoot "ReleaseNotes_v$Version.md"
 Copy-Item -LiteralPath $notesSrc -Destination $releaseNotesDst -Force
-$assetRows.Add([pscustomobject]@{ Name = "Release正文_v$Version.md"; Path = $releaseNotesDst; Note = 'GitHub Release 正文（草稿）' })
+$assetRows.Add([pscustomobject]@{ Name = "ReleaseNotes_v$Version.md"; Path = $releaseNotesDst; Note = 'GitHub Release 正文' })
 
 $sumsPath = Join-Path $releaseRoot "SHA256SUMS_v$Version.txt"
 $sumLines = New-Object System.Collections.Generic.List[string]
