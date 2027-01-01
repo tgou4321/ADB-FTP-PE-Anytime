@@ -4,6 +4,9 @@
 #include <string>
 #include <vector>
 #include <cstdlib>
+#include <iostream>
+
+#include "generated_version.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -129,6 +132,16 @@ int main() {
             rc = (r == 0) ? 0 : (r == 2 ? 2 : 1);
             break;
         }
+        if (a == L"--reload-ftp-auth") {
+            int r = SendPipeCommand(L"RELOAD_FTP_AUTH");
+            rc = (r == 0) ? 0 : (r == 2 ? 2 : 1);
+            break;
+        }
+        if (a == L"--rescan") {
+            int r = SendPipeCommand(L"RESCAN_DEVICES");
+            rc = (r == 0) ? 0 : (r == 2 ? 2 : 1);
+            break;
+        }
         if (a == L"--wait-ready") {
             int secs = 15;
             if (i + 1 < args.size()) secs = _wtoi(args[i + 1].c_str());
@@ -147,6 +160,7 @@ int main() {
             break;
         }
         if (a == L"--version") {
+            std::cout << "ADB-FTP PE Anytime Ctl v" << ADBFP_VERSION << std::endl;
             rc = 0;
             break;
         }

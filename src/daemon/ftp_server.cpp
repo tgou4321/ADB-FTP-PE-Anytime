@@ -176,9 +176,9 @@ std::set<std::wstring> HiddenLinkNamesForPeer(const std::wstring& dataDir, const
 
 class FtpSession {
 public:
-    FtpSession(SOCKET ctrl, const Config& cfg, const std::wstring& sharedRoot,
+    FtpSession(SOCKET ctrl, const FtpServer* server, const std::wstring& sharedRoot,
                const std::wstring& dataDir, const std::set<std::wstring>& hiddenLinks)
-        : ctrl_(ctrl), cfg_(cfg), sharedRoot_(sharedRoot), dataDir_(dataDir), hiddenLinks_(hiddenLinks) {}
+        : ctrl_(ctrl), server_(server), sharedRoot_(sharedRoot), dataDir_(dataDir), hiddenLinks_(hiddenLinks) {}
     ~FtpSession() { ResetData(); }
 
     void Run() {
@@ -195,7 +195,7 @@ public:
 
 private:
     SOCKET ctrl_;
-    const Config& cfg_;
+    const FtpServer* server_;
     std::wstring sharedRoot_;
     std::wstring dataDir_;
     std::set<std::wstring> hiddenLinks_;
@@ -576,15 +576,7 @@ private:
         }
         if (cmd == "PASS") {
             if (!userSeen_) { SendLine(503, "Login with USER first"); return true; }
-            bool userMatches = IEqualsA(pendingUser_, cfg_.ftpUser);
-            bool anon = IEqualsA(pendingUser_, "anonymous") || IEqualsA(pendingUser_, "ftp");
-            bool allowed = false;
-            if (cfg_.ftpPassword.empty()) {
-                allowed = userMatches || anon;
-            } else {
-                allowed = userMatches && (arg == cfg_.ftpPassword);
-            }
-            if (!allowed) {
+            if (!server_->Authenticate(pendingUser_, arg)) {
                 LogA("FTP login failed for user " + pendingUser_);
                 SendLine(530, "Login incorrect");
                 return true;
@@ -912,7 +904,8 @@ private:
 } // namespace
 
 FtpServer::FtpServer(const Config& cfg, const std::wstring& sharedRoot, const std::wstring& dataDir)
-    : cfg_(cfg), sharedRoot_(sharedRoot), dataDir_(dataDir), port_(cfg.ftpPort) {}
+    : cfg_(cfg), authUser_(cfg.ftpUser), authPassword_(cfg.ftpPassword),
+      sharedRoot_(sharedRoot), dataDir_(dataDir), port_(cfg.ftpPort) {}
 
 FtpServer::~FtpServer() {
     Stop();
@@ -972,14 +965,34 @@ void FtpServer::EnsureDriveLinks() {
     }
 }
 
+bool FtpServer::Authenticate(const std::string& user, const std::string& pass) const {
+    std::lock_guard<std::mutex> lk(authMutex_);
+    bool userMatches = IEqualsA(user, authUser_);
+    bool anon = IEqualsA(user, "anonymous") || IEqualsA(user, "ftp");
+    if (authPassword_.empty()) return userMatches || anon;
+    return userMatches && pass == authPassword_;
+}
+
+void FtpServer::ReloadCredentials(const std::string& user, const std::string& pass) {
+    std::lock_guard<std::mutex> lk(authMutex_);
+    authUser_ = user;
+    authPassword_ = pass;
+}
+
 void FtpServer::WriteInfoFile() {
     EnsureDirTreeW(dataDir_);
     std::wstring ip = GetLocalIPv4String();
+    std::string user, pass;
+    {
+        std::lock_guard<std::mutex> lk(authMutex_);
+        user = authUser_;
+        pass = authPassword_;
+    }
     std::string content;
     content += "IP=" + WideToUtf8(ip) + "\n";
     content += "FTP_PORT=" + std::to_string(port_) + "\n";
-    content += "FTP_USER=" + cfg_.ftpUser + "\n";
-    content += "PASSWORD_MODE=" + std::string(cfg_.ftpPassword.empty() ? "none" : "custom") + "\n";
+    content += "FTP_USER=" + user + "\n";
+    content += "PASSWORD_MODE=" + std::string(pass.empty() ? "none" : "custom") + "\n";
     content += "STARTED=" + WideToUtf8(NowLocalStampW()) + "\n";
     WriteFileAllW(JoinPathW(dataDir_, L"ftp_info.txt"), content);
 }
@@ -1016,8 +1029,14 @@ bool FtpServer::Start() {
     running_.store(true);
     acceptThread_ = std::thread(&FtpServer::AcceptLoop, this);
     WriteInfoFile();
+    std::string logUser, logPass;
+    {
+        std::lock_guard<std::mutex> lk(authMutex_);
+        logUser = authUser_;
+        logPass = authPassword_;
+    }
     LogW(L"FTP listening on port " + std::to_wstring(port_) + L" root=" + sharedRoot_ +
-         L" user=" + Utf8ToWide(cfg_.ftpUser) + L" pwd=" + (cfg_.ftpPassword.empty() ? L"none" : L"custom"));
+         L" user=" + Utf8ToWide(logUser) + L" pwd=" + (logPass.empty() ? L"none" : L"custom"));
     return true;
 }
 
@@ -1085,7 +1104,7 @@ void FtpServer::HandleClient(SOCKET s) {
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&sndTo, sizeof(sndTo));
     int nodelay = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof(nodelay));
-    FtpSession session(s, cfg_, sharedRoot_, dataDir_, HiddenLinkNamesForPeer(dataDir_, PeerIpText(s)));
+    FtpSession session(s, this, sharedRoot_, dataDir_, HiddenLinkNamesForPeer(dataDir_, PeerIpText(s)));
     session.Run();
     RemoveClient(s);
     closesocket(s);

@@ -1,7 +1,7 @@
 # ADB-FTP PE Anytime by土狗 — 无 Gradle 的 APK 构建脚本
 # 工具链：.toolchain\android（JDK 17 + build-tools 33.0.3 + platform-33 android.jar）
-# 用法：设置 ADBFP_KEYSTORE_PASS 后执行 powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1
 # 签名密钥需自备并放到 tools\webui\hostapp\tugou-fix.keystore（公开仓库不提供）
+# 用法：设置 ADBFP_KEYSTORE_PASS 后执行 powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
 $App = Join-Path $Root 'android-app'

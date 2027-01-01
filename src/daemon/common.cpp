@@ -306,19 +306,28 @@ void InitLogging(const std::wstring& rootDir) {
     g_logPath = JoinPathW(logDir, L"daemon.log");
 }
 
+static const unsigned long long kLogMaxBytes = 2ULL * 1024ULL * 1024ULL;
+static const int kLogKeepBackups = 3;
+
+static void RotateLogIfNeededW(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return;
+    ULARGE_INTEGER ul;
+    ul.LowPart = fad.nFileSizeLow; ul.HighPart = fad.nFileSizeHigh;
+    if (ul.QuadPart <= kLogMaxBytes) return;
+    for (int i = kLogKeepBackups; i >= 1; --i) {
+        std::wstring src = (i == 1) ? path : (path + L"." + std::to_wstring(i - 1));
+        std::wstring dst = path + L"." + std::to_wstring(i);
+        if (i == kLogKeepBackups) DeleteFileW(dst.c_str());
+        MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+}
+
 void LogW(const std::wstring& msg) {
     std::lock_guard<std::mutex> lk(g_logMutex);
     if (g_logPath.empty()) return;
     try {
-        WIN32_FILE_ATTRIBUTE_DATA fad;
-        if (GetFileAttributesExW(g_logPath.c_str(), GetFileExInfoStandard, &fad)) {
-            ULARGE_INTEGER ul;
-            ul.LowPart = fad.nFileSizeLow; ul.HighPart = fad.nFileSizeHigh;
-            if (ul.QuadPart > 1024ULL * 1024ULL) {
-                std::wstring old = g_logPath + L".old";
-                MoveFileExW(g_logPath.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING);
-            }
-        }
+        RotateLogIfNeededW(g_logPath);
     } catch (...) {}
     std::wstring line = L"[" + NowLocalStampW() + L"] " + msg + L"\r\n";
     AppendFileAllW(g_logPath, WideToUtf8(line));

@@ -66,6 +66,13 @@
   h2{font-size:13.5px;margin:0 0 8px;color:#cfe8e2;font-weight:600;letter-spacing:.4px}
   .muted{color:var(--muted)}
   .copy{font-size:12px;padding:5px 10px}
+  .modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:20;padding:16px}
+  .modal.show{display:flex}
+  .modal-box{width:100%;max-width:430px;background:linear-gradient(180deg,#101a1b,#0b1213);border:1px solid #24403c;
+             border-radius:16px;padding:20px;box-shadow:0 20px 60px #000c}
+  .cred-input{width:100%;margin:2px 0 16px;padding:11px 12px;border-radius:10px;border:1px solid #24403c;
+              background:#070d0e;color:var(--text);font:13.5px var(--mono);outline:none}
+  .cred-input:focus{border-color:var(--accent-dim);box-shadow:0 0 0 3px #35e0a122}
 </style>
 </head>
 <body>
@@ -114,13 +121,17 @@
     <div class="row">
       <div class="label">FTP 用户名</div>
       <div class="val" id="vUser">-</div>
-      <button class="btn copy" data-copy="vUser">复制</button>
+      <div>
+        <button class="btn copy" id="btnUserEdit" style="margin-right:6px">修改</button>
+        <button class="btn copy" data-copy="vUser">复制</button>
+      </div>
     </div>
     <div class="row">
       <div class="label">FTP 密码</div>
       <div class="val" id="vPass">-</div>
       <div>
         <button class="btn copy" id="btnEye" style="margin-right:6px">显示</button>
+        <button class="btn copy" id="btnPassEdit" style="margin-right:6px">修改</button>
         <button class="btn copy" data-copy="vPass">复制</button>
       </div>
     </div>
@@ -145,13 +156,27 @@
       <button class="btn primary" data-act="restart">重启服务</button>
       <button class="btn" data-act="start_ftp">启动电脑 FTP</button>
       <button class="btn" data-act="stop_ftp">停止电脑 FTP</button>
+      <button class="btn" data-act="refresh_devices">刷新在线设备</button>
       <button class="btn" data-act="refresh_ip">刷新 IP</button>
       <button class="btn" data-act="backup">一键备份</button>
+      <button class="btn" data-act="env_check">环境自检</button>
+      <button class="btn" data-act="export_diag">导出诊断包</button>
       <button class="btn ghost" data-act="open_shared">打开共享目录</button>
       <button class="btn ghost" data-act="open_logs">查看日志</button>
       <button class="btn ghost dangerbtn" data-act="quit">退出控制台</button>
     </div>
-    <div class="muted" style="margin-top:10px;font-size:11.5px">重启服务会重新扫描设备并把连接信息推到手机，通常 10–20 秒。</div>
+    <div class="muted" style="margin-top:10px;font-size:11.5px">重启服务会重新扫描设备并把连接信息推到手机，通常 10–20 秒；刷新在线设备会立刻重扫并补推连接信息，不用等心跳。</div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h2>日志文件 <span class="muted" style="font-weight:400">（含轮转备份 daemon.log.1/2/3 与 console.log）</span></h2>
+    <div class="row" style="padding-top:2px">
+      <div class="val" style="flex:1">
+        <select id="logSelect" style="width:100%;max-width:420px;background:#070d0e;color:var(--text);border:1px solid #24403c;border-radius:10px;padding:9px 10px;font:13px var(--mono);outline:none"></select>
+      </div>
+      <button class="btn copy" id="btnLogRefresh">刷新日志文件</button>
+    </div>
+    <pre class="log" id="logFileBox" style="margin-top:8px">读取中…</pre>
   </div>
 
   <div class="card">
@@ -164,6 +189,18 @@
     <span id="footTime">-</span>
     <span>口令保护 · 仅本机访问</span>
   </footer>
+</div>
+
+<div class="modal" id="credModal">
+  <div class="modal-box">
+    <h2 id="credTitle">修改 FTP 用户名</h2>
+    <div class="muted" id="credHint" style="margin-bottom:12px;font-size:12px"></div>
+    <input class="cred-input" id="credInput" type="text" autocomplete="off" spellcheck="false">
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" id="credCancel">取消</button>
+      <button class="btn primary" id="credSave">保存并热加载</button>
+    </div>
+  </div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -270,7 +307,10 @@
       body:'name='+encodeURIComponent(name)
     }).then(function(r){return r.json();}).then(function(j){
       var out=(j.output||'').trim();
-      if(out) out=out.split('\n').slice(-8).join('\n');
+      if(out && name!=='env_check' && name!=='export_diag'){
+        var ls=out.split('\n');
+        if(ls.length>8) out=ls.slice(-8).join('\n');
+      }
       toast((j.ok?'完成：':'失败：')+name+(out?('\n'+out):''), !j.ok);
       busy=false;
       for(var i=0;i<btns.length;i++) btns[i].disabled=false;
@@ -286,11 +326,69 @@
     });
   }
 
+  var credField = null;
+
+  function openCred(field){
+    credField = field;
+    var isPass = (field === 'pass');
+    text('credTitle', isPass ? '修改 FTP 密码' : '修改 FTP 用户名');
+    text('credHint', isPass
+      ? '6–64 位，仅英文字母、数字和常见符号（不能有空格）。保存后立即热加载，不重启守护、不断开手机盘。'
+      : '最多 32 个字符，仅英文字母、数字和常见符号，不能有空格或 =。保存后立即热加载，不重启守护、不断开手机盘。');
+    var inp = $('credInput');
+    inp.type = isPass ? 'password' : 'text';
+    inp.value = isPass ? '' : ((state && state.user) || '');
+    inp.placeholder = isPass ? '输入新密码' : '输入新用户名';
+    $('credSave').disabled = false;
+    $('credModal').classList.add('show');
+    setTimeout(function(){ inp.focus(); if(isPass) inp.select(); }, 30);
+  }
+  function closeCred(){
+    $('credModal').classList.remove('show');
+    credField = null;
+  }
+  function saveCred(){
+    if(!credField || busy) return;
+    var v = $('credInput').value;
+    if(!v){ toast('内容不能为空', true); return; }
+    var field = credField;
+    busy = true;
+    $('credSave').disabled = true;
+    fetch('/api/set_ftp_account', {
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded','X-Token':TOKEN},
+      body:'field='+encodeURIComponent(field)+'&value='+encodeURIComponent(v)
+    }).then(function(r){return r.json();}).then(function(j){
+      busy = false;
+      $('credSave').disabled = false;
+      if(j.ok){
+        closeCred();
+        toast(j.output || '新 FTP 账号已保存并热加载生效');
+        setTimeout(refresh, 300);
+      }else{
+        toast('保存失败：'+(j.output || j.error || '未知错误'), true);
+      }
+    }).catch(function(e){
+      busy = false;
+      $('credSave').disabled = false;
+      toast('请求失败：'+e, true);
+    });
+  }
+
   document.addEventListener('click', function(e){
     var c=e.target.closest('[data-copy]');
     if(c){ var el=$(c.getAttribute('data-copy')); if(el) copyText(el.textContent); return; }
     var a=e.target.closest('[data-act]');
     if(a){ act(a.getAttribute('data-act')); return; }
+    if(e.target.closest('#btnUserEdit')){ openCred('user'); return; }
+    if(e.target.closest('#btnPassEdit')){ openCred('pass'); return; }
+    if(e.target.id === 'credModal'){ closeCred(); return; }
+    if(e.target.closest('#credCancel')){ closeCred(); return; }
+    if(e.target.closest('#credSave')){ saveCred(); return; }
+  });
+  $('credInput').addEventListener('keydown', function(e){
+    if(e.key === 'Enter'){ e.preventDefault(); saveCred(); }
+    else if(e.key === 'Escape'){ closeCred(); }
   });
   $('btnEye').addEventListener('click', function(){
     passShown=!passShown;
@@ -298,9 +396,46 @@
     if(state) render(state);
   });
 
-  document.addEventListener('visibilitychange', function(){ if(!document.hidden) refresh(); });
+  function fmtSize(n){
+    n = Number(n||0);
+    if(n >= 1048576) return (n/1048576).toFixed(2)+' MB';
+    if(n >= 1024) return (n/1024).toFixed(1)+' KB';
+    return n+' B';
+  }
+  var logFileName = 'daemon.log';
+  function loadLogFile(name){
+    if(name) logFileName = name;
+    fetch('/api/logs?file='+encodeURIComponent(logFileName), {cache:'no-store'})
+      .then(function(r){return r.json();}).then(function(j){
+        if(!j.ok){ text('logFileBox','读取日志失败：'+(j.error||'未知错误')); return; }
+        logFileName = j.file || logFileName;
+        var sel = $('logSelect');
+        var files = j.files || [];
+        var html = '';
+        files.forEach(function(f){
+          var label = f.name + '  (' + fmtSize(f.size) + ', ' + (f.mtime||'') + ')';
+          html += '<option value="'+esc(f.name)+'"'+(f.name===logFileName?' selected':'')+'>'+esc(label)+'</option>';
+        });
+        if(!files.length) html = '<option value="daemon.log">daemon.log（暂无日志）</option>';
+        if(sel.innerHTML !== html) sel.innerHTML = html;
+        sel.value = logFileName;
+        var box = $('logFileBox');
+        var lt = (j.lines||[]).join('\n');
+        if(!lt) lt = j.exists ? '（日志为空）' : '（还没有这个日志文件）';
+        if(box.textContent !== lt) box.textContent = lt;
+        box.scrollTop = box.scrollHeight;
+      }).catch(function(e){ text('logFileBox','读取日志失败：'+e); });
+  }
+
+  document.addEventListener('change', function(e){
+    if(e.target && e.target.id === 'logSelect') loadLogFile(e.target.value);
+  });
+  $('btnLogRefresh').addEventListener('click', function(){ loadLogFile(); });
+
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden){ refresh(); loadLogFile(); } });
   setInterval(refresh, 2000);
   refresh();
+  loadLogFile('daemon.log');
 })();
 </script>
 </body>

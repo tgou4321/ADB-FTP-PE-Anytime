@@ -21,6 +21,11 @@ if /i "%~1"=="--all" (
     shift
     goto parse
 )
+if /i "%~1"=="--release" (
+    set "EXTRA=%EXTRA% -Release"
+    shift
+    goto parse
+)
 if /i "%~1"=="--no-pause" (
     set "NOPAUSE=1"
     shift

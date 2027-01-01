@@ -20,6 +20,7 @@ Write-Host ''
 }
 
 $legacyNames = @(
+    'ADB-FTP PE Anytime - Heartbeat',
     'ADB-FTP PE Anytime - FTP',
     'ADB-FTP PE Anytime - Mount',
     'ADB-FTP_FTP_Guard',
@@ -47,22 +48,16 @@ $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($triggerLogon, $triggerRepeat) -Settings $settings -Principal $principal -Description 'ADB-FTP PE Anytime 单进程守护 by土狗' -Force | Out-Null
 try { Enable-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null } catch {}
 
-# 多电脑心跳：每 5 分钟只更新当前电脑的 .seen，不改档案里的密码/端口
+# 多电脑心跳已内置在 anytime_daemon.exe 内部（约 5 分钟一次，隐藏子进程 adb push）。
+# 这里只清理旧版注册的独立心跳任务，不再创建新的 PowerShell/wscript 计划任务。
 $hbName = 'ADB-FTP PE Anytime - Heartbeat'
-$hbScript = Join-Path $base 'scripts\pc_heartbeat.ps1'
-if (Test-Path -LiteralPath $hbScript) {
-    try { Stop-ScheduledTask -TaskName $hbName -ErrorAction SilentlyContinue } catch {}
-    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $hbArgs = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -BaseDir "{1}"' -f $hbScript, $base
-    $hbAction = New-ScheduledTaskAction -Execute $psExe -Argument $hbArgs
-    $hbTriggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $userId
-    $hbTriggerRepeat = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddSeconds(20)) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
-    $hbSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
-    try {
-        Register-ScheduledTask -TaskName $hbName -Action $hbAction -Trigger @($hbTriggerLogon, $hbTriggerRepeat) -Settings $hbSettings -Principal $principal -Description 'ADB-FTP PE Anytime 多电脑心跳 by土狗' -Force | Out-Null
-        Enable-ScheduledTask -TaskName $hbName -ErrorAction SilentlyContinue | Out-Null
-    } catch {}
-}
+try {
+    $oldHb = Get-ScheduledTask -TaskName $hbName -ErrorAction SilentlyContinue
+    if ($oldHb) {
+        Stop-ScheduledTask -TaskName $hbName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $hbName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+} catch {}
 
 if ($Start) {
     Start-ScheduledTask -TaskName $taskName -ErrorAction Stop

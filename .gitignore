@@ -27,6 +27,8 @@ bin/
 *.dll
 *.apk
 *.log
+*.keystore
+*.jks
 
 # 本地截图 / 壁纸（避免泄露设备名、IP、密码；docs/images 下可放干净截图）
 说明/
@@ -37,6 +39,7 @@ Screenshot_*
 # Android 构建产物
 android-app/.gradle/
 android-app/**/build/
+android-app/build-manual/
 android-app/local.properties
 
 # 编辑器与系统文件

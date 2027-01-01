@@ -1,9 +1,12 @@
 #include "common.h"
 #include "ftp_server.h"
 #include "mount_manager.h"
+#include "heartbeat.h"
+#include "generated_version.h"
 
 #include <thread>
 #include <chrono>
+#include <cstdio>
 #include <vector>
 
 namespace {
@@ -11,6 +14,39 @@ namespace {
 std::mutex g_ftpCtlMutex;
 FtpServer* g_ftpSrv = nullptr;
 bool g_ftpDesired = true;
+
+struct CfgStamp {
+    bool exists = false;
+    ULONGLONG size = 0;
+    FILETIME mtime{};
+    bool SameAs(const CfgStamp& o) const {
+        return exists == o.exists && size == o.size &&
+               mtime.dwLowDateTime == o.mtime.dwLowDateTime &&
+               mtime.dwHighDateTime == o.mtime.dwHighDateTime;
+    }
+};
+std::mutex g_cfgStampMutex;
+CfgStamp g_cfgStamp;
+
+CfgStamp GetCfgStampW(const std::wstring& path) {
+    CfgStamp s;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return s;
+    s.exists = true;
+    s.size = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    s.mtime = fad.ftLastWriteTime;
+    return s;
+}
+
+CfgStamp GetAppliedCfgStamp() {
+    std::lock_guard<std::mutex> lk(g_cfgStampMutex);
+    return g_cfgStamp;
+}
+
+void SetAppliedCfgStamp(const CfgStamp& s) {
+    std::lock_guard<std::mutex> lk(g_cfgStampMutex);
+    g_cfgStamp = s;
+}
 
 bool ControlStartFtp() {
     std::lock_guard<std::mutex> lk(g_ftpCtlMutex);
@@ -24,6 +60,27 @@ bool ControlStopFtp() {
     std::lock_guard<std::mutex> lk(g_ftpCtlMutex);
     g_ftpDesired = false;
     if (g_ftpSrv) g_ftpSrv->Stop();
+    return true;
+}
+
+// 只热更新 FTP 登录账号并刷新 data\ftp_info.txt，不重启监听、不动设备挂载
+bool ControlReloadFtpAuth() {
+    std::lock_guard<std::mutex> lk(g_ftpCtlMutex);
+    if (!g_ftpSrv) return false;
+    Config fresh;
+    std::wstring cfgPath = JoinPathW(g_rootDir, L"config.ini");
+    if (!LoadConfigW(cfgPath, fresh)) {
+        LogW(L"FTP auth reload failed: config.ini not readable");
+        return false;
+    }
+    g_ftpSrv->ReloadCredentials(fresh.ftpUser, fresh.ftpPassword);
+    g_ftpSrv->RefreshInfoFile();
+    SetAppliedCfgStamp(GetCfgStampW(cfgPath));
+    LogW(L"FTP credentials reloaded user=" + Utf8ToWide(fresh.ftpUser) +
+         L" pwd=" + (fresh.ftpPassword.empty() ? L"none" : L"custom") +
+         L" (no restart, mounts kept)");
+    // 配置变化后立刻唤醒心跳，把最新连接信息推到在线手机，不再等 5 分钟
+    Heartbeat::Kick();
     return true;
 }
 
@@ -77,6 +134,12 @@ void PipeServerLoop() {
                 reply = "OK STOPPED";
             } else if (cmd == "START_FTP") {
                 reply = ControlStartFtp() ? "OK STARTED" : "ERR START_FAILED";
+            } else if (cmd == "RELOAD_FTP_AUTH") {
+                reply = ControlReloadFtpAuth() ? "OK RELOADED" : "ERR RELOAD_FAILED";
+            } else if (cmd == "RESCAN_DEVICES") {
+                if (g_wakeEvent) SetEvent(g_wakeEvent);
+                Heartbeat::Kick();
+                reply = "OK RESCANNING";
             } else if (cmd == "SHUTDOWN") {
                 reply = "OK SHUTDOWN";
                 g_shutdownRequested.store(true);
@@ -159,8 +222,17 @@ int RunDaemon(const std::wstring& rootOverride) {
     pipeThread.detach();
     std::thread mountThread([&manager]() { manager.RunLoop(); });
 
+    // 多电脑心跳已并入守护进程内部定时执行（5 分钟一次），不再依赖单独的 PowerShell 计划任务
+    std::thread heartbeatThread([root = g_rootDir]() { Heartbeat::StartLoop(root); });
+    heartbeatThread.detach();
+
     ULONGLONG lastRetry = 0;
     ULONGLONG lastLinks = 0;
+    ULONGLONG lastCfgPoll = 0;
+    SetAppliedCfgStamp(GetCfgStampW(cfgPath));
+    CfgStamp pendingCfgStamp{};
+    bool cfgPending = false;
+    ULONGLONG cfgPendingSince = 0;
     while (!g_shutdownRequested.load()) {
         ULONGLONG now = GetTickCount64();
         if (now - lastLinks >= 15000) {
@@ -176,6 +248,30 @@ int RunDaemon(const std::wstring& rootOverride) {
                 if (desired && g_ftpSrv && !g_ftpSrv->IsRunning()) {
                     g_ftpSrv->Start();
                 }
+            }
+        }
+        // 监视 config.ini：文件稳定约 0.8 秒后热加载 FTP 账号并立刻唤醒心跳推送
+        if (now - lastCfgPoll >= 400) {
+            lastCfgPoll = now;
+            CfgStamp cur = GetCfgStampW(cfgPath);
+            CfgStamp applied = GetAppliedCfgStamp();
+            if (!cur.SameAs(applied)) {
+                if (!cfgPending || !cur.SameAs(pendingCfgStamp)) {
+                    pendingCfgStamp = cur;
+                    cfgPending = true;
+                    cfgPendingSince = now;
+                } else if (now - cfgPendingSince >= 800) {
+                    cfgPending = false;
+                    if (!cur.exists) {
+                        SetAppliedCfgStamp(cur);
+                        LogW(L"config.ini missing, keep current settings");
+                    } else {
+                        LogW(L"config.ini changed, applying live settings");
+                        if (!ControlReloadFtpAuth()) SetAppliedCfgStamp(cur);
+                    }
+                }
+            } else if (cfgPending) {
+                cfgPending = false;
             }
         }
         Sleep(200);
@@ -196,6 +292,22 @@ int RunDaemon(const std::wstring& rootOverride) {
 }
 
 } // namespace
+
+void WriteVersionToStdout() {
+    std::string line = std::string("ADB-FTP PE Anytime Daemon v") + ADBFP_VERSION + "\r\n";
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool closeHandle = false;
+    if (h == NULL || h == INVALID_HANDLE_VALUE) {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+        h = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL,
+                        OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) return;
+        closeHandle = true;
+    }
+    DWORD wr = 0;
+    WriteFile(h, line.data(), (DWORD)line.size(), &wr, NULL);
+    if (closeHandle) CloseHandle(h);
+}
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     (void)hInst; (void)hPrev; (void)lpCmd; (void)nShow;
@@ -232,6 +344,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
             WSACleanup();
             return r == 0 ? 0 : (r == 2 ? 2 : 1);
         }
+        if (a == L"--reload-ftp-auth") {
+            int r = SendPipeCommand(L"RELOAD_FTP_AUTH");
+            WSACleanup();
+            return r == 0 ? 0 : (r == 2 ? 2 : 1);
+        }
         if (a == L"--ping") {
             int r = SendPipeCommand(L"PING");
             WSACleanup();
@@ -256,6 +373,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
             return ok ? 0 : 1;
         }
         if (a == L"--version") {
+            WriteVersionToStdout();
             WSACleanup();
             return 0;
         }

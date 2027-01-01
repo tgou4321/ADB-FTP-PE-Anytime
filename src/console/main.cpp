@@ -37,6 +37,8 @@
 #include <dwmapi.h>
 
 #include "web_asset.h"
+#include "diagnostics.h"
+#include "generated_version.h"
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "gdiplus.lib")
@@ -45,6 +47,8 @@
 static std::wstring g_base;      // 项目根目录
 static std::string  g_token;     // 本次运行的随机口令
 static std::atomic<bool> g_quit(false);
+static std::atomic<bool> g_exitRequested(false);
+static std::atomic<bool> g_systemShutdown(false);
 static HWND         g_hwnd = nullptr;
 static bool         g_browserMode = false;
 static ULONG_PTR    g_gdiplusToken = 0;
@@ -103,8 +107,28 @@ static std::string ReadFileBytes(const std::wstring& path) {
     return data;
 }
 
+static std::mutex g_consoleLogMutex;
+static const unsigned long long kConsoleLogMaxBytes = 2ULL * 1024ULL * 1024ULL;
+static const int kConsoleLogKeepBackups = 3;
+
+static void RotateConsoleLogIfNeeded(const std::wstring& p) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fad)) return;
+    ULARGE_INTEGER ul;
+    ul.LowPart = fad.nFileSizeLow; ul.HighPart = fad.nFileSizeHigh;
+    if (ul.QuadPart <= kConsoleLogMaxBytes) return;
+    for (int i = kConsoleLogKeepBackups; i >= 1; --i) {
+        std::wstring src = (i == 1) ? p : (p + L"." + std::to_wstring(i - 1));
+        std::wstring dst = p + L"." + std::to_wstring(i);
+        if (i == kConsoleLogKeepBackups) DeleteFileW(dst.c_str());
+        MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+}
+
 static bool WriteLogLine(const std::string& line) {
     std::wstring p = g_base + L"\\logs\\console.log";
+    std::lock_guard<std::mutex> lk(g_consoleLogMutex);
+    RotateConsoleLogIfNeeded(p);
     HANDLE h = CreateFileW(p.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -386,8 +410,8 @@ static std::string BuildStateJson() {
         }
     }
 
-    // 在线设备（缓存 8 秒，避免频繁起 adb）
-    int online = AdbOnlineCached();
+    // 在线设备（缓存 8 秒，避免频繁起 adb）；守护未运行时不再采信残留的 adb/挂载状态
+    int online = pid ? AdbOnlineCached() : 0;
 
     // 日志尾巴
     std::string logText = ReadFileBytes(g_base + L"\\logs\\daemon.log");
@@ -459,8 +483,13 @@ static UiState CollectState() {
     st.pid = FindProcessPid(L"anytime_daemon.exe");
     st.daemon = st.pid != 0;
     st.ftp = PortOpen(st.ftpPort);
-    st.adbSerials = AdbDevicesCached();
-    st.online = (int)st.adbSerials.size();
+    if (st.daemon) {
+        st.adbSerials = AdbDevicesCached();
+        st.online = (int)st.adbSerials.size();
+    } else {
+        st.adbSerials.clear();
+        st.online = 0;
+    }
 
     std::string text = ReadFileBytes(g_base + L"\\data\\mounts_status.txt");
     for (auto& line : TailLines(text, 200)) {
@@ -579,8 +608,59 @@ static bool RemoteIniExists(const std::string& serial, const std::string& remote
     return out.find("YES") != std::string::npos;
 }
 
+static std::string ShellSingleQuote(const std::string& s) {
+    std::string o = "'";
+    for (char c : s) {
+        if (c == '\'') o += "'\\''";
+        else o += c;
+    }
+    o += "'";
+    return o;
+}
+
+static std::wstring WinQuoteArgW(const std::wstring& s) {
+    std::wstring o = L"\"";
+    size_t bs = 0;
+    for (wchar_t c : s) {
+        if (c == L'\\') {
+            ++bs;
+        } else if (c == L'"') {
+            o.append(bs * 2 + 1, L'\\');
+            o.push_back(L'"');
+            bs = 0;
+        } else {
+            if (bs) { o.append(bs, L'\\'); bs = 0; }
+            o.push_back(c);
+        }
+    }
+    if (bs) o.append(bs * 2, L'\\');
+    o.push_back(L'"');
+    return o;
+}
+
+struct ProfileSyncLock {
+    HANDLE h = nullptr;
+    ProfileSyncLock() {
+        h = CreateMutexW(nullptr, FALSE, L"Local\\AdbFtpPeAnytime_ProfileSync");
+        if (h) {
+            DWORD w = WaitForSingleObject(h, 15000);
+            if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
+                CloseHandle(h);
+                h = nullptr;
+            }
+        }
+    }
+    ~ProfileSyncLock() {
+        if (h) {
+            ReleaseMutex(h);
+            CloseHandle(h);
+        }
+    }
+};
+
 static ProfileSyncResult SyncProfileToDevice(const std::string& serial, bool overwrite, std::string* detail) {
     std::lock_guard<std::mutex> lk(g_profileSyncMutex);
+    ProfileSyncLock crossProcessLock;
     PcProfile p;
     if (!BuildPcProfile(p)) {
         if (detail) *detail = "缺少 data\\pc_id.ini 或电脑 IP";
@@ -630,6 +710,23 @@ static ProfileSyncResult SyncProfileToDevice(const std::string& serial, bool ove
     if (code != 0) {
         if (detail) *detail = "写入手机失败";
         return ProfileSyncResult::Failed;
+    }
+    // 若手机装了无 root 守护 APK（com.tugou.adbfp），也把新连接信息广播进去，
+    // 这样热加载改账号后不用重启也能同步到双模式 APK。
+    {
+        std::wstring pmCmd = L"\"" + adb + L"\" -s " + serialW + L" shell pm path com.tugou.adbfp";
+        int pmCode = 0;
+        std::string pmOut = RunCmd(pmCmd, 5000, &pmCode, g_base);
+        if (pmOut.find("package:") != std::string::npos) {
+            std::string am = "am broadcast -f 0x20 -n com.tugou.adbfp/.InfoReceiver -a com.tugou.adbfp.action.PC_INFO"
+                             " --es PC_IP " + ShellSingleQuote(p.ip) +
+                             " --es FTP_PORT " + ShellSingleQuote(p.port) +
+                             " --es FTP_USER " + ShellSingleQuote(p.user) +
+                             " --es FTP_PASSWORD " + ShellSingleQuote(p.pass) +
+                             " --es UPDATED " + ShellSingleQuote(NowText());
+            std::wstring amCmd = L"\"" + adb + L"\" -s " + serialW + L" shell " + WinQuoteArgW(Utf8ToWide(am));
+            RunCmd(amCmd, 8000, &pmCode, g_base);
+        }
     }
     if (detail) *detail = "已同步";
     return ProfileSyncResult::Synced;
@@ -737,6 +834,29 @@ static std::string RunAction(const std::string& name, int* code) {
     if (name == "stop_all") return runBat(L"9-停止全部.bat", 60000);
     if (name == "uninstall") return runBatWindow(L"8-一键卸载.bat");
     if (name == "restart") return runBat(L"4-重启服务.bat", 120000);
+    if (name == "apply_ftp_account") {
+        // 热加载：只让守护重新读取 FTP 用户名/密码并刷新 ftp_info.txt，
+        // 不重启监听、不动挂载，所以手机盘和当前 FTP 传输不会被打断。
+        std::wstring ctl = g_base + L"\\bin\\anytime_ctl.exe";
+        if (GetFileAttributesW(ctl.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            *code = 1;
+            return std::string("找不到 bin\\anytime_ctl.exe，新账号已保存但尚未生效，请点「重启服务」");
+        }
+        int rc = 0;
+        std::wstring cmd = L"\"" + ctl + L"\" --reload-ftp-auth";
+        RunCmd(cmd, 15000, &rc, g_base);
+        if (rc == 2) {
+            *code = 0;
+            return std::string("新 FTP 账号已保存；守护进程当前未运行，下次启动会直接使用新账号");
+        }
+        if (rc != 0) {
+            *code = 1;
+            return std::string("热加载新账号失败（退出码 ") + std::to_string(rc) +
+                   std::string("），配置已保存；请点「重启服务」让新账号生效");
+        }
+        std::string sync = SyncAllProfiles(true);
+        return std::string("新 FTP 账号已热加载生效，无需重启，手机盘与挂载保持在线；") + sync;
+    }
     if (name == "start_ftp") return runBat(L"2-启动电脑FTP.bat", 90000);
     if (name == "stop_ftp") return runBat(L"3-停止电脑FTP.bat", 60000);
     if (name == "backup") return runBat(L"7-一键备份.bat", 180000);
@@ -751,6 +871,26 @@ static std::string RunAction(const std::string& name, int* code) {
                            + g_base + L"\\scripts\\refresh_ftp_info.ps1\" -BaseDir \"" + g_base + L"\"";
         return RunCmd(cmd, 30000, code, g_base);
     }
+    if (name == "refresh_devices") {
+        std::wstring ctl = g_base + L"\\bin\\anytime_ctl.exe";
+        if (GetFileAttributesW(ctl.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            *code = 1;
+            return std::string("找不到 bin\\anytime_ctl.exe");
+        }
+        int rc = 0;
+        std::wstring cmd = L"\"" + ctl + L"\" --rescan";
+        RunCmd(cmd, 10000, &rc, g_base);
+        RefreshAdbCacheAsync();
+        if (rc == 2) {
+            *code = 1;
+            return std::string("守护进程未运行，无法扫描在线设备");
+        }
+        if (rc != 0) {
+            *code = 1;
+            return std::string("刷新设备失败（退出码 ") + std::to_string(rc) + "）";
+        }
+        return std::string("已请求重新扫描设备：正在刷新挂载并立刻补推连接信息");
+    }
     if (name == "open_shared") {
         ShellExecuteW(nullptr, L"open", (g_base + L"\\电脑端\\电脑FTP共享空间").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return std::string("已打开共享目录");
@@ -760,12 +900,142 @@ static std::string RunAction(const std::string& name, int* code) {
         return std::string("已打开日志");
     }
     if (name == "quit") {
+        g_exitRequested.store(true);
         g_quit = true;
         if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
         return std::string("控制台已退出");
     }
+    if (name == "env_check") {
+        AdbfpDiag::Report rep = AdbfpDiag::RunEnvironmentChecks(g_base);
+        *code = rep.fail > 0 ? 1 : 0;
+        return rep.text;
+    }
+    if (name == "export_diag") {
+        AdbfpDiag::ExportResult r = AdbfpDiag::ExportDiagnosticPackage(g_base);
+        *code = r.ok ? 0 : 1;
+        return r.message;
+    }
     *code = 404;
     return std::string("未知操作");
+}
+
+static bool CheckFtpUserName(const std::string& u, std::wstring& err);
+static bool CheckFtpPassword(const std::string& p, std::wstring& err);
+static bool SaveFtpCredentialToConfig(int kind, const std::string& value, std::wstring& err);
+
+static std::string UrlDecodeForm(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == '+') {
+            out.push_back(' ');
+        } else if (c == '%' && i + 2 < s.size()) {
+            int hi = hexVal(s[i + 1]), lo = hexVal(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back((char)((hi << 4) | lo));
+                i += 2;
+            } else {
+                out.push_back(c);
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+static bool IsAllowedLogFileName(const std::string& name) {
+    if (name == "daemon.log" || name == "console.log") return true;
+    for (const char* prefix : {"daemon.log.", "console.log."}) {
+        std::string p(prefix);
+        if (name.rfind(p, 0) == 0 && name.size() > p.size()) {
+            std::string suffix = name.substr(p.size());
+            if (suffix == "old") return true;
+            bool allDigits = !suffix.empty();
+            for (char c : suffix) if (c < '0' || c > '9') { allDigits = false; break; }
+            if (allDigits) return true;
+        }
+    }
+    return false;
+}
+
+static std::string FormatFileTimeLocal(const FILETIME& ft) {
+    FILETIME lft{};
+    SYSTEMTIME st{};
+    FileTimeToLocalFileTime(&ft, &lft);
+    FileTimeToSystemTime(&lft, &st);
+    char buf[32];
+    sprintf_s(buf, "%04d-%02d-%02d %02d:%02d:%02d",
+              st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return std::string(buf);
+}
+
+static std::string BuildLogsResponseJson(const std::string& wantFile) {
+    struct LogItem { std::string name; unsigned long long size = 0; std::string mtime; };
+    std::vector<LogItem> files;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((g_base + L"\\logs\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            std::string name = WideToUtf8(fd.cFileName);
+            if (!IsAllowedLogFileName(name)) continue;
+            LogItem it;
+            it.name = name;
+            it.size = (static_cast<unsigned long long>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+            it.mtime = FormatFileTimeLocal(fd.ftLastWriteTime);
+            files.push_back(it);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    auto rankOf = [](const std::string& n) -> int {
+        if (n == "daemon.log") return 0;
+        if (n.rfind("daemon.log.", 0) == 0) return 1;
+        if (n == "console.log") return 2;
+        return 3;
+    };
+    std::sort(files.begin(), files.end(), [&](const LogItem& a, const LogItem& b) {
+        int ra = rankOf(a.name), rb = rankOf(b.name);
+        if (ra != rb) return ra < rb;
+        return a.name < b.name;
+    });
+    std::string file = wantFile.empty() ? "daemon.log" : wantFile;
+    std::vector<std::string> lines;
+    bool fileExists = false;
+    if (IsAllowedLogFileName(file)) {
+        std::string raw = ReadFileBytes(g_base + L"\\logs\\" + Utf8ToWide(file));
+        if (!raw.empty()) {
+            fileExists = true;
+            if (raw.size() > 30000) {
+                raw.erase(0, raw.size() - 30000);
+                size_t nl = raw.find('\n');
+                if (nl != std::string::npos) raw.erase(0, nl + 1);
+            }
+            lines = TailLines(raw, 150);
+        }
+    }
+    std::ostringstream j;
+    j << "{\"ok\":true,\"file\":\"" << JsonEscape(file) << "\",\"exists\":"
+      << (fileExists ? "true" : "false") << ",\"files\":[";
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (i) j << ",";
+        j << "{\"name\":\"" << JsonEscape(files[i].name) << "\",\"size\":" << files[i].size
+          << ",\"mtime\":\"" << JsonEscape(files[i].mtime) << "\"}";
+    }
+    j << "],\"lines\":[";
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i) j << ",";
+        j << "\"" << JsonEscape(lines[i]) << "\"";
+    }
+    j << "]}";
+    return j.str();
 }
 
 static void HandleClient(SOCKET s) {
@@ -786,6 +1056,18 @@ static void HandleClient(SOCKET s) {
     size_t headEnd = req.find("\r\n\r\n");
     std::string head = (headEnd == std::string::npos) ? req : req.substr(0, headEnd);
     std::string body = (headEnd == std::string::npos) ? std::string() : req.substr(headEnd + 4);
+    if (headEnd != std::string::npos) {
+        size_t contentLen = 0;
+        std::string cl = HeaderValue(head, "Content-Length");
+        if (!cl.empty()) contentLen = (size_t)strtoul(cl.c_str(), nullptr, 10);
+        size_t want = headEnd + 4 + contentLen;
+        while (req.size() < want && req.size() < 65536) {
+            int n = recv(s, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            req.append(buf, n);
+        }
+        body = req.substr(headEnd + 4);
+    }
 
     std::istringstream hs(head);
     std::string reqLine;
@@ -798,8 +1080,12 @@ static void HandleClient(SOCKET s) {
     if (method.empty() || target.empty()) { Respond(s, 400, "text/plain; charset=utf-8", "bad request"); closesocket(s); return; }
 
     std::string path = target;
+    std::string query;
     size_t q = path.find('?');
-    if (q != std::string::npos) path = path.substr(0, q);
+    if (q != std::string::npos) {
+        query = path.substr(q + 1);
+        path = path.substr(0, q);
+    }
 
     // 只接受本机 Host，防 DNS rebinding
     std::string host = HeaderValue(head, "Host");
@@ -816,6 +1102,30 @@ static void HandleClient(SOCKET s) {
     }
     if (method == "GET" && path == "/api/state") {
         Respond(s, 200, "application/json; charset=utf-8", BuildStateJson());
+        closesocket(s);
+        return;
+    }
+    if (method == "GET" && path == "/api/logs") {
+        std::string wantFile;
+        size_t pos = 0;
+        while (pos <= query.size()) {
+            size_t amp = query.find('&', pos);
+            std::string part = (amp == std::string::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+            size_t eq = part.find('=');
+            if (eq != std::string::npos) {
+                std::string k = UrlDecodeForm(part.substr(0, eq));
+                std::string v = UrlDecodeForm(part.substr(eq + 1));
+                if (k == "file") wantFile = v;
+            }
+            if (amp == std::string::npos) break;
+            pos = amp + 1;
+        }
+        if (!wantFile.empty() && !IsAllowedLogFileName(wantFile)) {
+            Respond(s, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad log file\"}");
+            closesocket(s);
+            return;
+        }
+        Respond(s, 200, "application/json; charset=utf-8", BuildLogsResponseJson(wantFile));
         closesocket(s);
         return;
     }
@@ -847,6 +1157,70 @@ static void HandleClient(SOCKET s) {
         std::string out = RunAction(name, &code);
         WriteLogLine("action=" + name + " exit=" + std::to_string(code));
         std::ostringstream j;
+        j << "{\"ok\":" << (code == 0 ? "true" : "false") << ",\"exit\":" << code
+          << ",\"output\":\"" << JsonEscape(out) << "\"}";
+        Respond(s, 200, "application/json; charset=utf-8", j.str());
+        closesocket(s);
+        return;
+    }
+    if (method == "POST" && path == "/api/set_ftp_account") {
+        std::string token = HeaderValue(head, "X-Token");
+        if (token != g_token) {
+            Respond(s, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad token\"}");
+            closesocket(s);
+            return;
+        }
+        std::string origin = HeaderValue(head, "Origin");
+        if (!origin.empty()) {
+            std::string o = Lower(origin);
+            if (o.find("127.0.0.1") == std::string::npos && o.find("localhost") == std::string::npos) {
+                Respond(s, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad origin\"}");
+                closesocket(s);
+                return;
+            }
+        }
+        std::string field, value;
+        size_t pos = 0;
+        while (pos <= body.size()) {
+            size_t amp = body.find('&', pos);
+            std::string part = (amp == std::string::npos) ? body.substr(pos) : body.substr(pos, amp - pos);
+            size_t eq = part.find('=');
+            if (eq != std::string::npos) {
+                std::string k = UrlDecodeForm(part.substr(0, eq));
+                std::string v = UrlDecodeForm(part.substr(eq + 1));
+                if (k == "field") field = v;
+                else if (k == "value") value = v;
+            }
+            if (amp == std::string::npos) break;
+            pos = amp + 1;
+        }
+        std::ostringstream j;
+        int kind = (field == "user") ? 1 : (field == "pass" ? 2 : 0);
+        if (kind == 0) {
+            j << "{\"ok\":false,\"exit\":400,\"output\":\"" << JsonEscape("未知字段") << "\"}";
+            Respond(s, 200, "application/json; charset=utf-8", j.str());
+            closesocket(s);
+            return;
+        }
+        std::wstring err;
+        bool valid = (kind == 1) ? CheckFtpUserName(value, err) : CheckFtpPassword(value, err);
+        if (!valid) {
+            WriteLogLine("web set ftp " + field + " rejected: " + WideToUtf8(err));
+            j << "{\"ok\":false,\"exit\":1,\"output\":\"" << JsonEscape(WideToUtf8(err)) << "\"}";
+            Respond(s, 200, "application/json; charset=utf-8", j.str());
+            closesocket(s);
+            return;
+        }
+        if (!SaveFtpCredentialToConfig(kind, value, err)) {
+            WriteLogLine("web set ftp " + field + " save failed");
+            j << "{\"ok\":false,\"exit\":1,\"output\":\"" << JsonEscape(WideToUtf8(err)) << "\"}";
+            Respond(s, 200, "application/json; charset=utf-8", j.str());
+            closesocket(s);
+            return;
+        }
+        WriteLogLine("web set ftp " + field + " saved");
+        int code = 0;
+        std::string out = RunAction("apply_ftp_account", &code);
         j << "{\"ok\":" << (code == 0 ? "true" : "false") << ",\"exit\":" << code
           << ",\"output\":\"" << JsonEscape(out) << "\"}";
         Respond(s, 200, "application/json; charset=utf-8", j.str());
@@ -1011,8 +1385,11 @@ static std::map<std::string, std::string> g_driveNames;
 static HWND g_nameEdit = nullptr;
 static WNDPROC g_nameEditOldProc = nullptr;
 static int g_nameEditRow = -1;
+static int g_nameEditKind = 0;   // 0=盘符名字, 1=FTP 用户名, 2=FTP 密码
 static std::string g_nameEditSerial;
 static RECT g_nameEditFrame{};
+static RECT g_ftpUserCell{};
+static RECT g_ftpPassCell{};
 static HBRUSH g_editBrush = nullptr;
 static bool g_editBrushLight = false;
 
@@ -1138,6 +1515,28 @@ static std::mutex g_termMutex;
 static bool g_inSizeMove = false;
 static DWORD g_lastResizePaint = 0;
 
+// 系统托盘、关闭到托盘与窗口位置记忆
+static const UINT WM_TRAYICON = WM_APP + 20;
+static const int ID_TRAY_SHOW = 5001;
+static const int ID_TRAY_EXIT = 5002;
+static const int ID_TRAY_WEB = 5003;
+static const int ID_TRAY_RESTART = 5004;
+static const int ID_TRAY_FTP_TOGGLE = 5005;
+static const int ID_TRAY_LOGS = 5006;
+static bool g_trayAdded = false;
+static bool g_trayHintShown = false;
+static bool g_wasMaximizedBeforeHide = false;
+
+// 整页离屏缓存：滚动时直接 BitBlt；只有内容变化才按脏区域重绘
+static HDC g_cacheDC = nullptr;
+static HBITMAP g_cacheBmp = nullptr;
+static HGDIOBJ g_cacheOldBmp = nullptr;
+static int g_cacheW = 0, g_cacheH = 0;
+static bool g_cacheDirtyAll = true;
+static bool g_cacheDirtyRectValid = false;
+static RECT g_cacheDirtyRect{};
+static bool g_partialRender = false;
+
 // 服务组件缺失时，标题区显示“一键使用”快捷按钮
 static bool g_componentsMissing = false;
 static bool HasFile(const std::wstring& path) {
@@ -1161,6 +1560,74 @@ static void UiClampScroll(int viewH) {
     int m = UiMaxScroll(viewH);
     if (g_scrollY < 0) g_scrollY = 0;
     if (g_scrollY > m) g_scrollY = m;
+}
+
+static void ReleaseCache() {
+    if (g_cacheDC) {
+        if (g_cacheOldBmp) SelectObject(g_cacheDC, g_cacheOldBmp);
+        DeleteDC(g_cacheDC);
+        g_cacheDC = nullptr;
+        g_cacheOldBmp = nullptr;
+    }
+    if (g_cacheBmp) { DeleteObject(g_cacheBmp); g_cacheBmp = nullptr; }
+    g_cacheW = g_cacheH = 0;
+    g_cacheDirtyAll = true;
+    g_cacheDirtyRectValid = false;
+}
+
+// 内容真的变了才用这个：标记整张离屏缓存失效，并请求重绘窗口
+static void UiInvalidateAll(HWND h, bool erase = false) {
+    g_cacheDirtyAll = true;
+    g_cacheDirtyRectValid = false;
+    if (h) InvalidateRect(h, nullptr, erase ? TRUE : FALSE);
+}
+
+// 只更新一块内容区域（按钮悬停/终端日志等），窗口与缓存都只重画这一小块
+static void UiInvalidateContentRect(const RECT& contentIn) {
+    if (!g_hwnd) return;
+    RECT c = contentIn;
+    int pad = std::max(2, UiPx(3));
+    c.left -= pad; c.top -= pad; c.right += pad; c.bottom += pad;
+    if (!g_cacheDirtyAll) {
+        if (!g_cacheDirtyRectValid) { g_cacheDirtyRect = c; g_cacheDirtyRectValid = true; }
+        else {
+            RECT u{};
+            UnionRect(&u, &g_cacheDirtyRect, &c);
+            g_cacheDirtyRect = u;
+        }
+    }
+    RECT cr{};
+    GetClientRect(g_hwnd, &cr);
+    RECT view{0, 0, cr.right, cr.bottom};
+    RECT cView = c;
+    OffsetRect(&cView, 0, -g_scrollY);
+    RECT inter{};
+    if (IntersectRect(&inter, &cView, &view)) InvalidateRect(g_hwnd, &inter, FALSE);
+}
+
+static void UiInvalidateHit(int id) {
+    if (id <= 0) return;
+    for (const auto& hit : g_hits) {
+        if (hit.id == id) { UiInvalidateContentRect(hit.r); return; }
+    }
+}
+
+static void UiInvalidateHeader() {
+    if (!g_hwnd) return;
+    RECT cr{};
+    GetClientRect(g_hwnd, &cr);
+    RECT r{0, 0, cr.right, UiPx(64)};
+    UiInvalidateContentRect(r);
+}
+
+static void UiInvalidateTerminal() {
+    if (g_termRect.right > g_termRect.left) UiInvalidateContentRect(g_termRect);
+    else if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+// 只换视口（整页滚动、滚动条拖动）：缓存不变，不需要重画任何控件
+static void UiInvalidateView(HWND h) {
+    if (h) InvalidateRect(h, nullptr, FALSE);
 }
 
 static void LoadTermHeight() {
@@ -1233,7 +1700,7 @@ static void UiToast(const std::wstring& s) {
     std::lock_guard<std::mutex> lk(g_uiMutex);
     g_toast = s;
     g_toastAt = GetTickCount();
-    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+    UiInvalidateHeader();
 }
 
 static void DrawRoundedPath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float rad) {
@@ -1613,7 +2080,7 @@ static void UiButton(HDC dc, int id, int x, int y, int w, int h, const std::wstr
 
     UiText(dc, label, x, yy, w, h, C_TEXT, g_fBtn,
            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    g_hits.push_back({id, {x, y, x + w, y + h}});
+    if (!g_partialRender) g_hits.push_back({id, {x, y, x + w, y + h}});
 }
 
 static void MakeUiFonts() {
@@ -1639,6 +2106,110 @@ static void MakeUiFonts() {
     g_fTerminal= mk(11, false, L"Consolas");
 }
 
+// ---------------- 高 DPI 与窗口位置 ----------------
+static UINT SystemDpiSafe() {
+    typedef UINT (WINAPI *PFN_GetDpiForSystem)();
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    auto fn = reinterpret_cast<PFN_GetDpiForSystem>(
+        GetProcAddress(u32, "GetDpiForSystem"));
+    if (fn) {
+        UINT d = fn();
+        if (d >= 48 && d <= 480) return d;
+    }
+    HDC dc = GetDC(nullptr);
+    UINT d = 96;
+    if (dc) { d = (UINT)GetDeviceCaps(dc, LOGPIXELSX); ReleaseDC(nullptr, dc); }
+    return d ? d : 96;
+}
+
+static UINT WindowDpiSafe(HWND h) {
+    typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    auto fn = reinterpret_cast<PFN_GetDpiForWindow>(
+        GetProcAddress(u32, "GetDpiForWindow"));
+    if (fn && h) {
+        UINT d = fn(h);
+        if (d >= 48 && d <= 480) return d;
+    }
+    return SystemDpiSafe();
+}
+
+static void WorkAreaForMonitor(HMONITOR mon, RECT& work) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (mon && GetMonitorInfoW(mon, &mi)) { work = mi.rcWork; return; }
+    work = {0, 0, 1280, 800};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+}
+
+static double ComputeUiScale(UINT dpi, const RECT& work) {
+    double s = (dpi > 0) ? dpi / 96.0 : 1.0;
+    double ww = std::max<double>(320, (double)(work.right - work.left));
+    double wh = std::max<double>(240, (double)(work.bottom - work.top));
+    double fitW = (ww - 40.0) / UI_W;
+    double fitH = (wh - 60.0) / UI_H;
+    if (fitW < s) s = fitW;
+    if (fitH < s) s = fitH;
+    if (s < 0.75) s = 0.75;
+    if (s > 2.0) s = 2.0;
+    return s;
+}
+
+static void ApplyDpiScale(HWND h, UINT dpi) {
+    RECT work{};
+    HMONITOR mon = h ? MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) : nullptr;
+    WorkAreaForMonitor(mon, work);
+    double ns = ComputeUiScale(dpi, work);
+    if (std::fabs(ns - g_scale) < 0.001) return;
+    g_scale = ns;
+    MakeUiFonts();
+    if (g_nameEdit && IsWindow(g_nameEdit)) {
+        SendMessageW(g_nameEdit, WM_SETFONT, (WPARAM)g_fLabelStrong, TRUE);
+        SendMessageW(g_nameEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                     MAKELPARAM(UiPx(6), UiPx(6)));
+    }
+    ReleaseBackground();
+    ReleaseCache();
+    UiInvalidateAll(h, TRUE);
+}
+
+static void SaveWindowPlacement(HWND h) {
+    if (!h) return;
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(h, &wp)) return;
+    RECT r = wp.rcNormalPosition;
+    if (r.right - r.left < 200 || r.bottom - r.top < 160) return;
+    bool maximized = (wp.showCmd == SW_SHOWMAXIMIZED) || (IsZoomed(h) != FALSE);
+    std::string txt;
+    txt += "x=" + std::to_string((int)r.left) + "\n";
+    txt += "y=" + std::to_string((int)r.top) + "\n";
+    txt += "w=" + std::to_string((int)(r.right - r.left)) + "\n";
+    txt += "h=" + std::to_string((int)(r.bottom - r.top)) + "\n";
+    txt += std::string("maximized=") + (maximized ? "1" : "0") + "\n";
+    CreateDirectoryW((g_base + L"\\data").c_str(), nullptr);
+    HANDLE hf = CreateFileW((g_base + L"\\data\\console_window.ini").c_str(), GENERIC_WRITE,
+                            FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    DWORD wrote = 0;
+    WriteFile(hf, txt.data(), (DWORD)txt.size(), &wrote, nullptr);
+    CloseHandle(hf);
+}
+
+static bool LoadWindowPlacement(int& x, int& y, int& w, int& h, bool& maximized) {
+    std::string txt = ReadFileBytes(g_base + L"\\data\\console_window.ini");
+    if (Trim(txt).empty()) return false;
+    auto m = ParseIni(txt);
+    if (!m.count("x") || !m.count("y") || !m.count("w") || !m.count("h")) return false;
+    int lx = atoi(m["x"].c_str()), ly = atoi(m["y"].c_str());
+    int lw = atoi(m["w"].c_str()), lh = atoi(m["h"].c_str());
+    if (lw < 320 || lh < 240 || lw > 20000 || lh > 20000) return false;
+    if (lx < -30000 || ly < -30000 || lx > 30000 || ly > 30000) return false;
+    x = lx; y = ly; w = lw; h = lh;
+    maximized = (m.count("maximized") && Trim(m["maximized"]) == "1");
+    return true;
+}
+
 static std::wstring U8W(const std::string& s) { return Utf8ToWide(s); }
 
 static void AppendTermLine(const std::wstring& raw) {
@@ -1659,8 +2230,128 @@ static bool DriveLetterInUse(char c) {
     return (mask & (1u << (c - 'A'))) != 0;
 }
 
+static void UiStartAction(const std::string& name);
+
+static bool CheckFtpUserName(const std::string& u, std::wstring& err) {
+    if (u.empty()) { err = L"FTP 用户名不能为空"; return false; }
+    if (u.size() > 32) { err = L"FTP 用户名最长 32 个字符"; return false; }
+    for (unsigned char c : u) {
+        if (c < 0x21 || c > 0x7e || c == '=') {
+            err = L"FTP 用户名只能使用英文字母、数字和常见符号，不能有空格或 =";
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool CheckFtpPassword(const std::string& p, std::wstring& err) {
+    if (p.size() < 6) { err = L"FTP 密码至少 6 位"; return false; }
+    if (p.size() > 64) { err = L"FTP 密码最长 64 位"; return false; }
+    for (unsigned char c : p) {
+        if (c < 0x21 || c > 0x7e) {
+            err = L"FTP 密码只能使用英文字母、数字和常见符号，不能包含空格或控制字符";
+            return false;
+        }
+    }
+    return true;
+}
+
+// 只改 config.ini 里对应的 FTP_USER / FTP_PASSWORD 行，其余注释和其他配置原样保留
+static bool SaveFtpCredentialToConfig(int kind, const std::string& value, std::wstring& err) {
+    std::wstring path = g_base + L"\\config.ini";
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        err = L"找不到 config.ini，请先运行初始化配置";
+        return false;
+    }
+    std::string raw = ReadFileBytes(path);
+    bool hadBom = raw.size() >= 3 && (unsigned char)raw[0] == 0xEF &&
+                  (unsigned char)raw[1] == 0xBB && (unsigned char)raw[2] == 0xBF;
+    if (hadBom) raw.erase(0, 3);
+    bool crlf = raw.find("\r\n") != std::string::npos;
+    bool trailingNl = !raw.empty() && raw.back() == '\n';
+
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        size_t nl = raw.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+
+    auto lineKey = [](const std::string& line) -> std::string {
+        size_t s = 0;
+        while (s < line.size() && (line[s] == ' ' || line[s] == '\t')) ++s;
+        if (s >= line.size() || line[s] == '#' || line[s] == ';') return std::string();
+        size_t eq = line.find('=', s);
+        if (eq == std::string::npos) return std::string();
+        std::string k = Trim(line.substr(s, eq - s));
+        for (char& ch : k) ch = (char)toupper((unsigned char)ch);
+        return k;
+    };
+
+    bool hasModeLine = false;
+    for (const auto& line : lines) {
+        if (lineKey(line) == "PASSWORD_MODE") { hasModeLine = true; break; }
+    }
+
+    std::vector<std::string> outLines;
+    bool found = false;
+    for (const auto& line : lines) {
+        std::string key = lineKey(line);
+        if (kind == 1 && key == "FTP_USER") {
+            outLines.push_back("FTP_USER=" + value);
+            found = true;
+            continue;
+        }
+        if (kind == 2 && key == "FTP_PASSWORD") {
+            outLines.push_back("FTP_PASSWORD=" + value);
+            found = true;
+            if (!hasModeLine) outLines.push_back("PASSWORD_MODE=custom");
+            continue;
+        }
+        if (kind == 2 && key == "PASSWORD_MODE") {
+            outLines.push_back("PASSWORD_MODE=custom");
+            continue;
+        }
+        outLines.push_back(line);
+    }
+    if (!found) {
+        if (kind == 1) {
+            outLines.push_back("FTP_USER=" + value);
+        } else {
+            outLines.push_back("FTP_PASSWORD=" + value);
+            if (!hasModeLine) outLines.push_back("PASSWORD_MODE=custom");
+        }
+    }
+
+    std::string nl = crlf ? "\r\n" : "\n";
+    std::string text;
+    if (hadBom) text = "\xEF\xBB\xBF";
+    for (size_t i = 0; i < outLines.size(); ++i) {
+        text += outLines[i];
+        if (i + 1 < outLines.size() || trailingNl) text += nl;
+    }
+
+    std::wstring tmp = g_base + L"\\config.ini.tmp";
+    if (!WriteUtf8File(tmp, text)) {
+        err = L"config.ini 写入失败，请检查目录权限";
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        err = L"config.ini 替换失败，可能被其他程序占用，请重试";
+        return false;
+    }
+    return true;
+}
+
 static void CommitNameEdit(bool save) {
     if (!g_nameEdit || g_nameEditRow < 0) return;
+    int kind = g_nameEditKind;
+    g_nameEditKind = 0;
     int row = g_nameEditRow;
     std::string serial = g_nameEditSerial;
     g_nameEditRow = -1;
@@ -1672,8 +2363,67 @@ static void CommitNameEdit(bool save) {
     wtext.resize((size_t)len);
     ShowWindow(g_nameEdit, SW_HIDE);
     g_nameEditFrame = {};
+
+    // FTP 用户名 / 密码：只写 config.ini，再重启守护同步到手机
+    if (kind == 1 || kind == 2) {
+        if (!save) {
+            if (g_hwnd) UiInvalidateAll(g_hwnd);
+            return;
+        }
+        if (!g_busy.empty()) {
+            AppendTermLine(L"> 正在执行其他操作，账号没有改，等它完成后再改喵~");
+            if (g_hwnd) UiInvalidateAll(g_hwnd);
+            return;
+        }
+        std::string text = Trim(WideToUtf8(wtext));
+        auto cfgNow = ReadConfig();
+        std::string curVal;
+        if (kind == 1) curVal = cfgNow.count("FTP_USER") ? Trim(cfgNow["FTP_USER"]) : "";
+        else curVal = cfgNow.count("FTP_PASSWORD") ? Trim(cfgNow["FTP_PASSWORD"]) : "";
+        std::wstring err;
+        if (kind == 1) {
+            if (!CheckFtpUserName(text, err)) {
+                AppendTermLine(L"> " + err + L"，没有保存喵~");
+                if (g_hwnd) UiInvalidateAll(g_hwnd);
+                return;
+            }
+            if (text == curVal) {
+                AppendTermLine(L"> FTP 用户名没有变化，喵~");
+                if (g_hwnd) UiInvalidateAll(g_hwnd);
+                return;
+            }
+        } else {
+            if (!CheckFtpPassword(text, err)) {
+                AppendTermLine(L"> " + err + L"，没有保存喵~");
+                if (g_hwnd) UiInvalidateAll(g_hwnd);
+                return;
+            }
+            if (text == curVal) {
+                AppendTermLine(L"> FTP 密码没有变化，喵~");
+                if (g_hwnd) UiInvalidateAll(g_hwnd);
+                return;
+            }
+        }
+        if (!SaveFtpCredentialToConfig(kind, text, err)) {
+            AppendTermLine(L"> " + err + L"，账号没有改喵~");
+            AppendTermLine(L"  [说明] 当前账号保持原样，守护进程没有被重启。");
+            if (g_hwnd) UiInvalidateAll(g_hwnd);
+            return;
+        }
+        g_state = CollectState();
+        if (kind == 1) {
+            AppendTermLine(L"> FTP 用户名已保存为「" + Utf8ToWide(text) + L"」，喵~");
+        } else {
+            AppendTermLine(L"> FTP 密码已保存，喵~");
+        }
+        AppendTermLine(L"  [说明] 新账号已写入 config.ini；马上重启守护并同步到在线手机，重启时 FTP 和手机盘会短暂重连。");
+        if (g_hwnd) UiInvalidateAll(g_hwnd, true);
+        UiStartAction("apply_ftp_account");
+        return;
+    }
+
     if (!save) {
-        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        if (g_hwnd) UiInvalidateAll(g_hwnd);
         return;
     }
 
@@ -1683,7 +2433,7 @@ static void CommitNameEdit(bool save) {
     }
     if (!dev) {
         AppendTermLine(L"> 这台设备已经掉线，名字没有保存，喵~");
-        if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE);
+        if (g_hwnd) UiInvalidateAll(g_hwnd);
         return;
     }
     (void)row;
@@ -1735,7 +2485,7 @@ static void CommitNameEdit(bool save) {
         dev->label.clear();
         AppendTermLine(L"> 已恢复默认盘符名字，喵~");
     }
-    if (g_hwnd) InvalidateRect(g_hwnd, nullptr, TRUE);
+    if (g_hwnd) UiInvalidateAll(g_hwnd, true);
 }
 
 static LRESULT CALLBACK NameEditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1763,26 +2513,30 @@ static void EnsureNameEdit(HWND parent) {
         FreeLibrary(ux);
     }
     SendMessageW(g_nameEdit, WM_SETFONT, (WPARAM)g_fLabelStrong, TRUE);
-    SendMessageW(g_nameEdit, EM_SETLIMITTEXT, 48, 0);
+    SendMessageW(g_nameEdit, EM_SETLIMITTEXT, 64, 0);
     SendMessageW(g_nameEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                  MAKELPARAM(UiPx(6), UiPx(6)));
     g_nameEditOldProc = (WNDPROC)SetWindowLongPtrW(g_nameEdit, GWLP_WNDPROC, (LONG_PTR)NameEditProc);
     ShowWindow(g_nameEdit, SW_HIDE);
 }
 
-static void StartDriveNameEdit(HWND h, int index, const RECT& cell) {
+static void StartDriveNameEdit(HWND h, int index, const RECT& contentCell) {
     if (index < 0 || index >= (int)g_state.devices.size()) return;
     EnsureNameEdit(h);
     if (!g_nameEdit) return;
+    g_nameEditKind = 0;
     g_nameEditRow = index;
     g_nameEditSerial = g_state.devices[index].serial;
-    g_nameEditFrame = cell;
+    g_nameEditFrame = contentCell;
+    SendMessageW(g_nameEdit, EM_SETLIMITTEXT, 48, 0);
+    SendMessageW(g_nameEdit, EM_SETPASSWORDCHAR, 0, 0);
+    InvalidateRect(g_nameEdit, nullptr, TRUE);
     SetWindowTextW(g_nameEdit, DriveCellText(g_state.devices[index]).c_str());
     int inset = UiPx(3);
-    int x = cell.left + inset;
-    int y = cell.top - g_scrollY + inset;
-    int w = cell.right - cell.left - inset * 2;
-    int hh = cell.bottom - cell.top - inset * 2;
+    int x = contentCell.left + inset;
+    int y = contentCell.top - g_scrollY + inset;
+    int w = contentCell.right - contentCell.left - inset * 2;
+    int hh = contentCell.bottom - contentCell.top - inset * 2;
     MoveWindow(g_nameEdit, x, y, w, hh, TRUE);
     RECT fr{0, UiPx(3), w - UiPx(12), hh};
     SendMessageW(g_nameEdit, EM_SETRECT, 0, (LPARAM)&fr);
@@ -1790,7 +2544,42 @@ static void StartDriveNameEdit(HWND h, int index, const RECT& cell) {
     SetFocus(g_nameEdit);
     int textLen = GetWindowTextLengthW(g_nameEdit);
     SendMessageW(g_nameEdit, EM_SETSEL, textLen, textLen);
-    InvalidateRect(h, nullptr, TRUE);
+    UiInvalidateAll(h, true);
+}
+
+// kind: 1=FTP 用户名, 2=FTP 密码；复用同一个就地编辑框，密码输入时显示 *
+static void StartFtpCredentialEdit(HWND h, int kind, const RECT& contentCell, const std::wstring& current) {
+    if (!g_busy.empty()) {
+        AppendTermLine(L"> 正在执行其他操作，等它完成后再改账号喵~");
+        return;
+    }
+    EnsureNameEdit(h);
+    if (!g_nameEdit) return;
+    g_nameEditKind = kind;
+    g_nameEditRow = 0;  // 只要 >=0 就表示编辑框正在使用
+    g_nameEditSerial.clear();
+    g_nameEditFrame = contentCell;  // 内容坐标，供缓存层画输入框底
+    RECT cell = contentCell;
+    cell.top -= g_scrollY;
+    cell.bottom -= g_scrollY;
+    SendMessageW(g_nameEdit, EM_SETLIMITTEXT, kind == 1 ? 32 : 64, 0);
+    SendMessageW(g_nameEdit, EM_SETPASSWORDCHAR, kind == 2 ? (WPARAM)L'*' : 0, 0);
+    SetWindowTextW(g_nameEdit, current.c_str());
+    int inset = UiPx(3);
+    int x = cell.left + inset;
+    int y = cell.top + inset;
+    int w = cell.right - cell.left - inset * 2;
+    int hh = cell.bottom - cell.top - inset * 2;
+    MoveWindow(g_nameEdit, x, y, w, hh, TRUE);
+    RECT fr{0, UiPx(3), w - UiPx(12), hh};
+    SendMessageW(g_nameEdit, EM_SETRECT, 0, (LPARAM)&fr);
+    InvalidateRect(g_nameEdit, nullptr, TRUE);
+    ShowWindow(g_nameEdit, SW_SHOW);
+    SetFocus(g_nameEdit);
+    // 按用户习惯：不自动全选，光标放到末尾
+    int textLen = GetWindowTextLengthW(g_nameEdit);
+    SendMessageW(g_nameEdit, EM_SETSEL, textLen, textLen);
+    UiInvalidateAll(h, true);
 }
 
 static int TermVisibleLines() {
@@ -1807,6 +2596,7 @@ static std::wstring ActionLabel(const std::string& name) {
     if (name == "start_ftp") return L"启动电脑 FTP";
     if (name == "stop_ftp") return L"停止电脑 FTP";
     if (name == "sync_pc") return L"刷新连接";
+    if (name == "refresh_devices") return L"刷新在线设备";
     if (name == "backup") return L"一键备份";
     if (name == "open_shared") return L"打开共享目录";
     if (name == "open_logs") return L"查看日志";
@@ -1815,6 +2605,9 @@ static std::wstring ActionLabel(const std::string& name) {
     if (name == "init_config") return L"初始化配置";
     if (name == "stop_all") return L"停止全部";
     if (name == "uninstall") return L"一键卸载";
+    if (name == "env_check") return L"环境自检";
+    if (name == "export_diag") return L"导出脱敏诊断包";
+    if (name == "apply_ftp_account") return L"热加载新 FTP 账号";
     return U8W(name);
 }
 
@@ -1823,14 +2616,18 @@ static std::wstring ActionExplain(const std::string& name) {
     if (name == "start_ftp") return L"启动电脑端 FTP，让手机能通过 ftp:// 地址访问共享空间。";
     if (name == "stop_ftp") return L"只停止电脑端 FTP，守护进程和其他功能继续运行。";
     if (name == "sync_pc") return L"刷新本机 IP 和 FTP 信息，只给缺失档案的设备补推配置。";
+    if (name == "refresh_devices") return L"叫守护立刻重新扫描 ADB 在线设备、唤醒挂载，并马上补推连接信息，不用等 5 分钟心跳。";
     if (name == "backup") return L"备份配置、数据和模块到备份目录，不改动正在运行的服务。";
     if (name == "open_shared") return L"用资源管理器打开电脑端 FTP 共享空间。";
     if (name == "open_logs") return L"用记事本打开守护日志，方便排查设备连接问题。";
-    if (name == "quit") return L"关闭这个控制台窗口，后台守护服务不会被停止。";
+    if (name == "quit") return L"退出控制台和本地界面服务，后台守护服务不会被停止。";
     if (name == "one_click") return L"检查配置和运行环境，缺配置时先初始化，然后启动服务。";
     if (name == "init_config") return L"打开配置向导，设置 ADB/FTP 端口、账号密码和共享目录。";
     if (name == "stop_all") return L"停止守护进程、FTP 和挂载，不会删除项目文件。";
     if (name == "uninstall") return L"停止服务并卸载 WinFsp 驱动，不会删除项目文件。";
+    if (name == "env_check") return L"检查 WinFsp、虚拟盘驱动、防火墙规则、计划任务和端口占用，失败项会给出中文原因。";
+    if (name == "export_diag") return L"把自检结果和脱敏日志导出到 diagnostics 目录，不含密码、IP、序列号和用户名路径。";
+    if (name == "apply_ftp_account") return L"不重启守护，直接热加载新的 FTP 用户名/密码，现有手机盘和 FTP 连接不中断；生效后把最新连接信息同步到在线手机。";
     return L"执行这个操作，结果会显示在下面。";
 }
 
@@ -1848,7 +2645,8 @@ static void AppendActionDone(const std::string& name, int code, const std::strin
     std::istringstream in(out);
     std::string line;
     int shown = 0;
-    while (std::getline(in, line) && shown < 4) {
+    int maxLines = (name == "env_check" || name == "export_diag") ? 16 : 4;
+    while (std::getline(in, line) && shown < maxLines) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         line = Trim(line);
         if (line.empty()) continue;
@@ -1881,7 +2679,7 @@ static void UiCopy(const std::wstring& s) {
         std::lock_guard<std::mutex> lk(g_uiMutex);
         g_toast = L"还没有可复制的内容喵~";
         g_toastAt = GetTickCount();
-        InvalidateRect(g_hwnd, nullptr, FALSE);
+        UiInvalidateHeader();
         return;
     }
     if (OpenClipboard(g_hwnd)) {
@@ -1900,7 +2698,7 @@ static void UiCopy(const std::wstring& s) {
     std::lock_guard<std::mutex> lk(g_uiMutex);
     g_toast = L"已复制到剪贴板喵~";
     g_toastAt = GetTickCount();
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    UiInvalidateHeader();
 }
 
 static void UiStartAction(const std::string& name) {
@@ -1912,10 +2710,11 @@ static void UiStartAction(const std::string& name) {
     }
     AppendTermLine(L"> " + ActionLabel(name) + L"：开始执行，喵~");
     AppendTermLine(L"  [说明] " + ActionExplain(name));
-    InvalidateRect(g_hwnd, nullptr, FALSE);
+    UiInvalidateAll(g_hwnd);
     if (name == "quit") {
+        g_exitRequested.store(true);
         g_quit = true;
-        PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+        if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
         return;
     }
     WriteLogLine("ui action=" + name);
@@ -2003,49 +2802,9 @@ static void SetGlassFromX(int px) {
     g_glassPercent = pct;
 }
 
-static void UiPaint(HWND hwnd) {
-    PAINTSTRUCT ps;
-    HDC hdc = BeginPaint(hwnd, &ps);
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    int W = rc.right, H = rc.bottom;
-    if (W <= 0 || H <= 0) { EndPaint(hwnd, &ps); return; }
-    UiClampScroll(H);
-    int contentH = UiContentH(H);
-
-    HDC mem = CreateCompatibleDC(hdc);
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = W;
-    bmi.bmiHeader.biHeight = -contentH;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bmp) { DeleteDC(mem); EndPaint(hwnd, &ps); return; }
-    HGDIOBJ oldBmp = SelectObject(mem, bmp);
-
-    // 拖动缩放时直接拉伸已有背景，避免每一帧都重新裁切/模糊壁纸
-    if (!g_inSizeMove) EnsureBackground(W, contentH);
-    if (g_bgBitmap) {
-        Gdiplus::Graphics g(mem);
-        g.DrawImage(g_bgBitmap, 0, 0, W, contentH);
-    } else {
-        RECT contentRc{0, 0, W, contentH};
-        HBRUSH bg = CreateSolidBrush(C_BG);
-        FillRect(mem, &contentRc, bg);
-        DeleteObject(bg);
-    }
-
-    // 白天模式压一层青灰，避免壁纸和玻璃一起发白
-    if (g_lightMode && g_gdiplusReady) {
-        Gdiplus::Graphics g(mem);
-        Gdiplus::SolidBrush scrim(Gdiplus::Color(34, 24, 33, 30));
-        g.FillRectangle(&scrim, 0, 0, W, contentH);
-    }
-
-    g_hits.clear();
+static void RenderUiContent(HDC mem, int W, int contentH) {
+    (void)contentH;
+    if (!g_partialRender) g_hits.clear();
     int M = UiPx(24);
     int CW = W - 2 * M;
 
@@ -2074,7 +2833,7 @@ static void UiPaint(HWND hwnd) {
     UiText(mem, L"ADB-FTP PE Anytime", M + UiPx(56), hy - UiPx(2),
            titleRight - (M + UiPx(56)) - UiPx(12), UiPx(30), C_TEXT, g_fH1);
 
-    std::wstring sub = L"只在本机运行 · 关闭窗口不影响服务";
+    std::wstring sub = L"只在本机运行 · 关闭窗口后缩到系统托盘";
     COLORREF subColor = C_DIM;
     bool busy = false;
     std::wstring toast;
@@ -2082,7 +2841,7 @@ static void UiPaint(HWND hwnd) {
         std::lock_guard<std::mutex> lk(g_uiMutex);
         busy = !g_busy.empty();
         if (busy) {
-            sub = L"正在执行：" + U8W(g_busy) + L"…";
+            sub = L"正在执行：" + ActionLabel(g_busy) + L"…";
             subColor = C_GREEN;
         } else if (!g_toast.empty() && GetTickCount() - g_toastAt < 5000) {
             sub = g_toast;
@@ -2138,7 +2897,7 @@ static void UiPaint(HWND hwnd) {
         } else {
             label = L"在线设备";
             value = std::to_wstring(g_state.online);
-            note = L"已连接电脑";
+            note = g_state.online > 0 ? L"已连接电脑" : L"没有设备在线";
             vc = g_state.online > 0 ? C_TEXT : C_RED;
             dot = g_state.online > 0 ? C_GREEN : C_RED;
         }
@@ -2171,15 +2930,25 @@ static void UiPaint(HWND hwnd) {
     int rowY = cy + UiPx(42), rowH = UiPx(38);
     int copyW = UiPx(64), copyH = UiPx(26);
     int copyX = M + CW - UiPx(16) - copyW;
+    int editW = UiPx(52);
+    int editX = copyX - UiPx(8) - editW;
+    int showW = UiPx(56);
+    int showX = editX - UiPx(8) - showW;
     for (int r = 0; r < 4; ++r) {
         int ry = rowY + r * rowH;
+        int valueX = M + UiPx(132);
+        int valueRight = editX - UiPx(12);
+        if (r == 2) valueRight = showX - UiPx(12);
         UiText(mem, labels[r], M + UiPx(16), ry, UiPx(112), rowH, C_LABEL_STRONG, g_fLabelStrong);
-        UiText(mem, vals[r], M + UiPx(132), ry, copyX - (M + UiPx(132)) - UiPx(12), rowH,
-               C_TEXT, g_fBody);
+        UiText(mem, vals[r], valueX, ry, valueRight - valueX, rowH, C_TEXT, g_fBody);
         UiButton(mem, 11 + r, copyX, ry + UiPx(6), copyW, copyH, L"复制", false);
+        if (r == 1 || r == 2) {
+            RECT cell{valueX, ry, valueRight, ry + rowH};
+            if (r == 1) g_ftpUserCell = cell;
+            else g_ftpPassCell = cell;
+            UiButton(mem, r == 1 ? 15 : 16, editX, ry + UiPx(6), editW, copyH, L"修改", false);
+        }
         if (r == 2) {
-            int showW = UiPx(56);
-            int showX = copyX - UiPx(8) - showW;
             UiButton(mem, 14, showX, ry + UiPx(6), showW, copyH, g_showPass ? L"隐藏" : L"显示", false);
         }
         if (r < 3) {
@@ -2216,7 +2985,7 @@ static void UiPaint(HWND hwnd) {
                UiPx(210), UiPx(18), C_DIM, g_fCardSub,
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
-    g_driveNameHits.clear();
+    if (!g_partialRender) g_driveNameHits.clear();
     int innerX = M + UiPx(16), innerW = CW - UiPx(32);
     int c1 = innerX;
     int c2 = innerX + (int)(innerW * 0.32);
@@ -2244,7 +3013,7 @@ static void UiPaint(HWND hwnd) {
             UiText(mem, DriveCellText(d), c3, ry, c4 - c3 - UiPx(8), drh,
                    C_LABEL_STRONG, g_fLabelStrong);
             RECT nameCell{c3, ry, c4 - UiPx(8), ry + drh};
-            g_driveNameHits.push_back({nameCell, i});
+            if (!g_partialRender) g_driveNameHits.push_back({nameCell, i});
             bool ok = (d.state == "mounted");
             COLORREF fg = ok ? C_GREEN : C_AMBER;
             COLORREF bgc = ok ? C_GREENBG : C_AMBERBG;
@@ -2359,14 +3128,14 @@ static void UiPaint(HWND hwnd) {
     UiPanel(mem, M + CW / 2 - gripW / 2, rhy + UiPx(4), gripW, UiPx(3),
             C_TERM_DIM, C_TERM_DIM, UiPx(2));
 
-    // 终端日志下方：脚本功能按钮一排
+    // 终端日志下方：脚本与诊断功能按钮一排
     int sy = ly + lh + UiPx(14), sh = UiPx(34);
     UiText(mem, L"脚本", M + UiPx(4), sy, UiPx(44), sh, C_TEXT, g_fSection);
-    const wchar_t* sbtns[4] = {L"一键使用", L"初始化配置", L"停止全部", L"一键卸载"};
+    const wchar_t* sbtns[6] = {L"一键使用", L"初始化配置", L"停止全部", L"一键卸载", L"环境自检", L"导出诊断包"};
     int sgap = UiPx(8);
     int sx = M + UiPx(54);
-    int sbW = (CW - UiPx(54) - 3 * sgap) / 4;
-    for (int i = 0; i < 4; ++i) {
+    int sbW = (CW - UiPx(54) - 5 * sgap) / 6;
+    for (int i = 0; i < 6; ++i) {
         UiButton(mem, 50 + i, sx + i * (sbW + sgap), sy, sbW, sh, sbtns[i], i == 0);
     }
 
@@ -2379,12 +3148,101 @@ static void UiPaint(HWND hwnd) {
     }
 
     if (g_appearanceOpen) DrawAppearancePanel(mem, W);
+}
 
-    BitBlt(hdc, 0, 0, W, H, mem, 0, g_scrollY, SRCCOPY);
+static bool EnsureCache(HDC ref, int W, int contentH) {
+    if (g_cacheDC && g_cacheW == W && g_cacheH == contentH) return true;
+    ReleaseCache();
+    if (W <= 0 || contentH <= 0) return false;
+    HDC dc = CreateCompatibleDC(ref);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = W;
+    bmi.bmiHeader.biHeight = -contentH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(ref, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dc || !bmp) {
+        if (dc) DeleteDC(dc);
+        if (bmp) DeleteObject(bmp);
+        return false;
+    }
+    g_cacheDC = dc;
+    g_cacheBmp = bmp;
+    g_cacheOldBmp = SelectObject(dc, bmp);
+    g_cacheW = W;
+    g_cacheH = contentH;
+    g_cacheDirtyAll = true;
+    g_cacheDirtyRectValid = false;
+    return true;
+}
+
+static void DrawCacheBackground(HDC mem, int W, int contentH, const RECT& dirty) {
+    // 拖动缩放时直接拉伸已有背景，避免每一帧都重新裁切/模糊壁纸
+    if (!g_inSizeMove) EnsureBackground(W, contentH);
+    if (g_bgBitmap) {
+        Gdiplus::Graphics g(mem);
+        g.DrawImage(g_bgBitmap, 0, 0, W, contentH);
+    } else {
+        HBRUSH bg = CreateSolidBrush(C_BG);
+        FillRect(mem, &dirty, bg);
+        DeleteObject(bg);
+    }
+
+    // 白天模式压一层青灰，避免壁纸和玻璃一起发白
+    if (g_lightMode && g_gdiplusReady) {
+        Gdiplus::Graphics g(mem);
+        Gdiplus::SolidBrush scrim(Gdiplus::Color(34, 24, 33, 30));
+        g.FillRectangle(&scrim, 0, 0, W, contentH);
+    }
+}
+
+static void UiPaint(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int W = rc.right, H = rc.bottom;
+    if (W <= 0 || H <= 0) { EndPaint(hwnd, &ps); return; }
+    UiClampScroll(H);
+    int contentH = UiContentH(H);
+
+    if (!EnsureCache(hdc, W, contentH)) { EndPaint(hwnd, &ps); return; }
+
+    if (g_cacheDirtyAll || g_cacheDirtyRectValid) {
+        bool full = g_cacheDirtyAll || !g_cacheDirtyRectValid;
+        RECT dirty = full ? RECT{0, 0, W, contentH} : g_cacheDirtyRect;
+        dirty.left = (LONG)std::max(0, std::min(W, (int)dirty.left));
+        dirty.top = (LONG)std::max(0, std::min(contentH, (int)dirty.top));
+        dirty.right = (LONG)std::max(0, std::min(W, (int)dirty.right));
+        dirty.bottom = (LONG)std::max(0, std::min(contentH, (int)dirty.bottom));
+        if (dirty.right <= dirty.left || dirty.bottom <= dirty.top) {
+            full = true;
+            dirty = {0, 0, W, contentH};
+        }
+
+        int saved = SaveDC(g_cacheDC);
+        IntersectClipRect(g_cacheDC, dirty.left, dirty.top, dirty.right, dirty.bottom);
+        g_partialRender = !full;
+        DrawCacheBackground(g_cacheDC, W, contentH, dirty);
+        RenderUiContent(g_cacheDC, W, contentH);
+        g_partialRender = false;
+        RestoreDC(g_cacheDC, saved);
+        g_cacheDirtyAll = false;
+        g_cacheDirtyRectValid = false;
+    }
+
+    // 只把当前窗口需要的那一块从缓存贴出来；页面滚动时不会重画任何控件
+    int sx = std::max(0, (int)ps.rcPaint.left);
+    int sy = std::max(0, (int)ps.rcPaint.top);
+    int ex = std::min(W, (int)ps.rcPaint.right);
+    int ey = std::min(H, (int)ps.rcPaint.bottom);
+    if (ex > sx && ey > sy) {
+        BitBlt(hdc, sx, sy, ex - sx, ey - sy, g_cacheDC, sx, sy + g_scrollY, SRCCOPY);
+    }
     DrawScrollBar(hdc, W, H);
-    SelectObject(mem, oldBmp);
-    DeleteObject(bmp);
-    DeleteDC(mem);
     EndPaint(hwnd, &ps);
 }
 
@@ -2438,7 +3296,7 @@ static void UiRefresh() {
 
     if (changed || logDue) {
         g_lastLogPaint = GetTickCount();
-        InvalidateRect(g_hwnd, nullptr, FALSE);
+        if (g_hwnd) UiInvalidateAll(g_hwnd);
     }
 }
 
@@ -2459,12 +3317,12 @@ static void ActivateButton(int id, HWND h) {
         ReleaseBackground();
         AppendTermLine(std::wstring(L"> 切换主题：已切换到") + (g_lightMode ? L"白天模式" : L"黑夜模式") + L"，喵~");
         AppendTermLine(L"  [说明] 只改变控制台配色并记住，不影响 FTP 和后台服务。");
-        InvalidateRect(h, nullptr, TRUE);
+        UiInvalidateAll(h, true);
     } else if (id == 21) {
         g_appearanceOpen = !g_appearanceOpen;
         AppendTermLine(g_appearanceOpen ? L"> 外观面板已打开，喵~" : L"> 外观面板已关闭，喵~");
         AppendTermLine(L"  [说明] 外观面板里可以换壁纸、开关壁纸、恢复默认壁纸，以及调 0–100 的玻璃透明度。");
-        InvalidateRect(h, nullptr, FALSE);
+        UiInvalidateAll(h);
     } else if (id == 30) {
         AppendTermLine(L"> 打开壁纸选择器，喵~");
         AppendTermLine(L"  [说明] 选一张图片做背景，自动按 cover 裁切，不会改动共享目录里的文件。");
@@ -2477,12 +3335,14 @@ static void ActivateButton(int id, HWND h) {
         g_appearanceOpen = false;
         AppendTermLine(L"> 关闭外观面板，喵~");
         AppendTermLine(L"  [说明] 收起面板，已经保存的主题和外观设置保持不变。");
-        InvalidateRect(h, nullptr, FALSE);
+        UiInvalidateAll(h);
     } else if (id == 40) UiStartAction("one_click");
     else if (id == 50) UiStartAction("one_click");
     else if (id == 51) UiStartAction("init_config");
     else if (id == 52) UiStartAction("stop_all");
     else if (id == 53) UiStartAction("uninstall");
+    else if (id == 54) UiStartAction("env_check");
+    else if (id == 55) UiStartAction("export_diag");
     else if (id >= 11 && id <= 13) {
         std::wstring v = id == 11 ? UiAddr() : (id == 12 ? U8W(g_state.user) : U8W(g_state.pass));
         UiCopy(v);
@@ -2493,7 +3353,15 @@ static void ActivateButton(int id, HWND h) {
         g_showPass = !g_showPass;
         AppendTermLine(g_showPass ? L"> FTP 密码已显示，喵~" : L"> FTP 密码已隐藏，喵~");
         AppendTermLine(L"  [说明] 只切换界面上的显示状态，密码本身没有变化。");
-        InvalidateRect(h, nullptr, FALSE);
+        UiInvalidateAll(h);
+    } else if (id == 15) {
+        AppendTermLine(L"> 修改 FTP 用户名，喵~");
+        AppendTermLine(L"  [说明] 至少 1 位、最多 32 位；回车保存、Esc 取消；保存后会热加载并同步到在线手机，不重启守护、不断开手机盘。");
+        StartFtpCredentialEdit(h, 1, g_ftpUserCell, U8W(g_state.user));
+    } else if (id == 16) {
+        AppendTermLine(L"> 修改 FTP 密码，喵~");
+        AppendTermLine(L"  [说明] 至少 6 位，输入时显示为 *；回车保存、Esc 取消；保存后会热加载并同步到在线手机，不重启守护、不断开手机盘。");
+        StartFtpCredentialEdit(h, 2, g_ftpPassCell, U8W(g_state.pass));
     } else if (id == 1) UiStartAction("restart");
     else if (id == 2) UiStartAction("start_ftp");
     else if (id == 3) UiStartAction("stop_ftp");
@@ -2502,6 +3370,150 @@ static void ActivateButton(int id, HWND h) {
     else if (id == 6) UiStartAction("open_shared");
     else if (id == 7) UiStartAction("open_logs");
     else if (id == 8) UiStartAction("quit");
+}
+
+static void ClearHoverPartial() {
+    int old = g_hoverId;
+    g_hoverId = 0;
+    if (old) UiInvalidateHit(old);
+}
+
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
+static void EnsureTrayIcon(HWND h) {
+    if (!h || g_trayAdded) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = h;
+    nid.uID = 1;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAYICON;
+    HICON ic = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                 LR_DEFAULTCOLOR);
+    if (!ic) ic = LoadIconW(nullptr, IDI_APPLICATION);
+    nid.hIcon = ic;
+    wcscpy_s(nid.szTip, L"ADB-FTP PE Anytime 控制台");
+    if (Shell_NotifyIconW(NIM_ADD, &nid)) g_trayAdded = true;
+}
+
+static void RemoveTrayIcon(HWND h) {
+    if (!h || !g_trayAdded) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = h;
+    nid.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    g_trayAdded = false;
+}
+
+static void ShowTrayHint(HWND h) {
+    if (!h || !g_trayAdded || g_trayHintShown) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = h;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    wcscpy_s(nid.szInfoTitle, L"ADB-FTP PE Anytime");
+    wcscpy_s(nid.szInfo, L"控制台已缩到系统托盘，后台服务继续运行。双击托盘图标可以重新打开。");
+    nid.dwInfoFlags = NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+    g_trayHintShown = true;
+}
+
+static void ShowTrayBalloon(HWND h, const wchar_t* text) {
+    if (!h) return;
+    EnsureTrayIcon(h);
+    if (!g_trayAdded) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = h;
+    nid.uID = 1;
+    nid.uFlags = NIF_INFO;
+    wcscpy_s(nid.szInfoTitle, L"ADB-FTP PE Anytime");
+    wcscpy_s(nid.szInfo, text ? text : L"");
+    nid.dwInfoFlags = NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+static void TrayStartAction(HWND h, const char* name, const wchar_t* startedText) {
+    bool busy = false;
+    {
+        std::lock_guard<std::mutex> lk(g_uiMutex);
+        busy = !g_busy.empty();
+    }
+    if (busy) {
+        ShowTrayBalloon(h, L"上一个操作还没结束，请稍等一下喵~");
+        return;
+    }
+    UiStartAction(name);
+    ShowTrayBalloon(h, startedText);
+}
+
+static void RestoreFromTray(HWND h) {
+    if (!h) return;
+    if (IsWindowVisible(h) && !IsIconic(h)) {
+        SetForegroundWindow(h);
+        return;
+    }
+    ShowWindow(h, SW_SHOW);
+    if (g_wasMaximizedBeforeHide) ShowWindow(h, SW_SHOWMAXIMIZED);
+    else ShowWindow(h, SW_SHOWNORMAL);
+    SetForegroundWindow(h);
+}
+
+static void HideToTray(HWND h) {
+    if (!h) return;
+    SaveWindowPlacement(h);
+    g_wasMaximizedBeforeHide = (IsZoomed(h) != FALSE);
+    ShowWindow(h, SW_HIDE);
+    EnsureTrayIcon(h);
+    ShowTrayHint(h);
+}
+
+static void ShowTrayMenu(HWND h) {
+    POINT pt{};
+    GetCursorPos(&pt);
+    UiState st = CollectState();
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    std::wstring status = L"状态：" + std::wstring(st.daemon ? L"守护运行中" : L"守护未运行") +
+                          L" · FTP " + std::wstring(st.ftp ? L"监听中" : L"未监听") +
+                          L" · 在线 " + std::to_wstring(st.online) + L" 台";
+    AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, status.c_str());
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW, L"显示控制台");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_WEB, L"打开网页控制台");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_RESTART, L"重启服务");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_FTP_TOGGLE, st.ftp ? L"停止电脑 FTP" : L"启动电脑 FTP");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_LOGS, L"打开日志");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"退出控制台");
+    SetForegroundWindow(h);
+    int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, nullptr);
+    DestroyMenu(menu);
+    PostMessageW(h, WM_NULL, 0, 0);
+    if (cmd == ID_TRAY_SHOW) {
+        RestoreFromTray(h);
+    } else if (cmd == ID_TRAY_WEB) {
+        std::string portTxt = Trim(ReadFileBytes(g_base + L"\\data\\console_port.txt"));
+        std::string url = "http://127.0.0.1:" + (portTxt.empty() ? "8899" : portTxt) + "/";
+        ShellExecuteW(h, L"open", Utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else if (cmd == ID_TRAY_RESTART) {
+        TrayStartAction(h, "restart", L"已开始重启服务，完成后会同步连接信息到手机喵~");
+    } else if (cmd == ID_TRAY_FTP_TOGGLE) {
+        if (st.ftp) TrayStartAction(h, "stop_ftp", L"正在停止电脑 FTP 喵~");
+        else TrayStartAction(h, "start_ftp", L"正在启动电脑 FTP 喵~");
+    } else if (cmd == ID_TRAY_LOGS) {
+        std::wstring logPath = g_base + L"\\logs\\daemon.log";
+        ShellExecuteW(h, L"open", L"notepad.exe", (L"\"" + logPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+    } else if (cmd == ID_TRAY_EXIT) {
+        g_exitRequested.store(true);
+        PostMessageW(h, WM_CLOSE, 0, 0);
+    }
 }
 
 static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2513,6 +3525,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_state = CollectState();
             InitTermLog();
             SetTimer(h, 1, 2000, nullptr);
+            EnsureTrayIcon(h);
             return 0;
         case WM_TIMER:
             if (wp == 1) {
@@ -2524,20 +3537,23 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                         clearToast = true;
                     }
                 }
-                if (clearToast) InvalidateRect(h, nullptr, FALSE);
+                if (clearToast) UiInvalidateHeader();
                 bool wasMissing = g_componentsMissing;
                 RefreshComponentState();
-                if (wasMissing != g_componentsMissing) InvalidateRect(h, nullptr, FALSE);
+                if (wasMissing != g_componentsMissing) UiInvalidateAll(h);
                 UiRefresh();
             }
             return 0;
         case WM_APP + 7:
             g_state = CollectState();
             RefreshComponentState();
-            InvalidateRect(h, nullptr, FALSE);
+            UiInvalidateAll(h);
             return 0;
         case WM_APP + 8:
-            InvalidateRect(h, nullptr, FALSE);
+            UiInvalidateTerminal();
+            return 0;
+        case WM_APP + 21:
+            RestoreFromTray(h);
             return 0;
         case WM_PAINT:
             UiPaint(h);
@@ -2550,8 +3566,9 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_EXITSIZEMOVE:
             g_inSizeMove = false;
+            SaveWindowPlacement(h);
             ReleaseBackground();
-            InvalidateRect(h, nullptr, FALSE);
+            UiInvalidateAll(h);
             return 0;
         case WM_SIZE: {
             if (g_nameEditRow >= 0) CommitNameEdit(true);
@@ -2559,25 +3576,96 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(h, &cr);
             UiClampScroll(cr.bottom);
             if (!g_inSizeMove) {
-                InvalidateRect(h, nullptr, FALSE);
+                // 非拖动式缩放（贴边、最大化、还原）也要更新窗口记忆
+                if (IsWindowVisible(h) && !IsIconic(h)) SaveWindowPlacement(h);
+                UiInvalidateView(h);
             } else {
                 // 拖动边缘时限制到约 30fps，松手后再完整重绘
                 DWORD now = GetTickCount();
                 if (now - g_lastResizePaint >= 33) {
                     g_lastResizePaint = now;
-                    InvalidateRect(h, nullptr, FALSE);
+                    UiInvalidateView(h);
                 }
+            }
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            UINT newDpi = HIWORD(wp);
+            if (!newDpi) newDpi = LOWORD(wp);
+            ApplyDpiScale(h, newDpi);
+            const RECT* suggested = reinterpret_cast<const RECT*>(lp);
+            if (suggested) {
+                RECT nr = *suggested;
+                int w = nr.right - nr.left;
+                int ht = nr.bottom - nr.top;
+                RECT work{};
+                HMONITOR mon = MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST);
+                WorkAreaForMonitor(mon, work);
+                int ww = work.right - work.left;
+                int wh = work.bottom - work.top;
+                if (w > ww) w = ww;
+                if (ht > wh) ht = wh;
+                if (w < 200) w = 200;
+                if (ht < 160) ht = 160;
+                long nx = std::max<long>(work.left, std::min<long>(nr.left, (long)work.right - w));
+                long ny = std::max<long>(work.top, std::min<long>(nr.top, (long)work.bottom - ht));
+                SetWindowPos(h, nullptr, (int)nx, (int)ny, w, ht,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
             }
             return 0;
         }
         case WM_GETMINMAXINFO: {
             auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
             RECT r{0, 0, UiPx(980), UiPx(560)};
-            AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
+            typedef BOOL (WINAPI *PFN_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+            auto adj = reinterpret_cast<PFN_AdjustWindowRectExForDpi>(
+                GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi"));
+            if (adj) adj(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, WindowDpiSafe(h));
+            else AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
             mm->ptMinTrackSize.x = r.right - r.left;
             mm->ptMinTrackSize.y = r.bottom - r.top;
             return 0;
         }
+        case WM_SYSCOMMAND: {
+            UINT cmd = (UINT)(wp & 0xFFF0);
+            if (cmd == SC_MINIMIZE && !g_systemShutdown.load()) {
+                HideToTray(h);
+                return 0;
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == ID_TRAY_SHOW) { RestoreFromTray(h); return 0; }
+            if (id == ID_TRAY_EXIT) {
+                g_exitRequested.store(true);
+                PostMessageW(h, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            break;
+        }
+        case WM_TRAYICON: {
+            UINT ev = LOWORD(lp);
+            if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
+                RestoreFromTray(h);
+                return 0;
+            }
+            if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+                ShowTrayMenu(h);
+                return 0;
+            }
+            return 0;
+        }
+        case WM_QUERYENDSESSION:
+            g_systemShutdown.store(true);
+            return TRUE;
+        case WM_ENDSESSION:
+            if (wp) {
+                g_systemShutdown.store(true);
+                g_exitRequested.store(true);
+                DestroyWindow(h);
+            }
+            return 0;
         case WM_SETCURSOR: {
             POINT pt;
             GetCursorPos(&pt);
@@ -2626,8 +3714,8 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_termScroll += (delta > 0 ? 3 : -3);
                 if (g_termScroll < 0) g_termScroll = 0;
                 if (g_termScroll > termMax) g_termScroll = termMax;
-                g_hoverId = 0;
-                InvalidateRect(h, nullptr, FALSE);
+                ClearHoverPartial();
+                UiInvalidateTerminal();
                 return 0;
             }
             RECT cr;
@@ -2637,8 +3725,8 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wp);
                 g_scrollY -= (delta / WHEEL_DELTA) * UiPx(48);
                 UiClampScroll(cr.bottom);
-                g_hoverId = 0;
-                InvalidateRect(h, nullptr, FALSE);
+                ClearHoverPartial();
+                UiInvalidateView(h);
             }
             return 0;
         }
@@ -2653,15 +3741,15 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     g_scrollDragStartY = raw.y;
                     g_scrollDragStartPos = g_scrollY;
                     SetCapture(h);
-                    InvalidateRect(h, nullptr, FALSE);
+                    UiInvalidateView(h);
                     return 0;
                 }
                 if (PtInRect(&g_scrollTrackRect, raw)) {
                     int page = std::max(UiPx(80), (int)cr.bottom / 2);
                     g_scrollY += raw.y < g_scrollThumbRect.top ? -page : page;
                     UiClampScroll(cr.bottom);
-                    g_hoverId = 0;
-                    InvalidateRect(h, nullptr, FALSE);
+                    ClearHoverPartial();
+                    UiInvalidateView(h);
                     return 0;
                 }
             }
@@ -2673,7 +3761,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_termResizeStartY = raw.y;
                 g_termResizeStartH = g_termH;
                 SetCapture(h);
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateView(h);
                 return 0;
             }
             if (termMax > 0 && PtInRect(&g_termScrollThumbRect, cpt)) {
@@ -2681,7 +3769,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 g_termScrollDragStartY = raw.y;
                 g_termScrollDragStartPos = g_termScroll;
                 SetCapture(h);
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateTerminal();
                 return 0;
             }
             if (termMax > 0 && PtInRect(&g_termScrollTrackRect, cpt)) {
@@ -2690,7 +3778,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 else g_termScroll -= step;
                 if (g_termScroll < 0) g_termScroll = 0;
                 if (g_termScroll > termMax) g_termScroll = termMax;
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateTerminal();
                 return 0;
             }
             POINT pt = raw;
@@ -2703,35 +3791,34 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     ? L"> 壁纸背景已开启，喵~"
                     : L"> 壁纸背景已关闭，喵~");
                 AppendTermLine(L"  [说明] 只切换控制台背景，不影响壁纸文件、FTP 和后台服务。");
-                InvalidateRect(h, nullptr, TRUE);
+                UiInvalidateAll(h, true);
                 return 0;
             }
             if (g_appearanceOpen && PtInRect(&g_glassSliderRect, pt)) {
                 g_glassSliderDragging = true;
                 SetGlassFromX(pt.x);
                 SetCapture(h);
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateAll(h);
                 return 0;
             }
             if (g_appearanceOpen && !PtInRect(&g_appearanceRect, pt)) {
                 g_appearanceOpen = false;
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateAll(h);
                 return 0;
             }
             for (auto& nh : g_driveNameHits) {
                 if (!PtInRect(&nh.r, pt)) continue;
-                RECT cell = nh.r;
-                cell.top -= g_scrollY;
-                cell.bottom -= g_scrollY;
-                StartDriveNameEdit(h, nh.index, cell);
+                StartDriveNameEdit(h, nh.index, nh.r);
                 return 0;
             }
+            int oldPressed = g_pressedId;
             g_pressedId = 0;
+            if (oldPressed) UiInvalidateHit(oldPressed);
             for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it) {
                 if (!PtInRect(&it->r, pt)) continue;
                 g_pressedId = it->id;
                 SetCapture(h);
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateHit(g_pressedId);
                 return 0;
             }
             break;
@@ -2741,7 +3828,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_glassSliderDragging) {
                 SetGlassFromX(raw.x);
                 g_hoverId = 0;
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateAll(h);
                 return 0;
             }
             if (g_termResizeDragging) {
@@ -2753,7 +3840,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 GetClientRect(h, &cr);
                 UiClampScroll(cr.bottom);
                 g_hoverId = 0;
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateAll(h);
                 return 0;
             }
             if (g_termScrollDragging) {
@@ -2767,7 +3854,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     if (g_termScroll > maxScroll) g_termScroll = maxScroll;
                 }
                 g_hoverId = 0;
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateTerminal();
                 return 0;
             }
             if (g_scrollDragging) {
@@ -2782,7 +3869,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     UiClampScroll(cr.bottom);
                 }
                 g_hoverId = 0;
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateView(h);
                 return 0;
             }
             POINT pt = raw;
@@ -2792,8 +3879,10 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (PtInRect(&it->r, pt)) { hover = it->id; break; }
             }
             if (hover != g_hoverId) {
+                int oldHover = g_hoverId;
                 g_hoverId = hover;
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateHit(oldHover);
+                UiInvalidateHit(hover);
             }
             if (g_pressedId && GetCapture() == h) {
                 bool inside = false;
@@ -2801,8 +3890,9 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     if (hit.id == g_pressedId && PtInRect(&hit.r, pt)) { inside = true; break; }
                 }
                 if (!inside) {
+                    int oldPressed = g_pressedId;
                     g_pressedId = 0;
-                    InvalidateRect(h, nullptr, FALSE);
+                    UiInvalidateHit(oldPressed);
                 }
             }
             break;
@@ -2814,26 +3904,26 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (GetCapture() == h) ReleaseCapture();
                 AppendTermLine(L"> 玻璃透明度调到 " + std::to_wstring(g_glassPercent) + L"%，喵~");
                 AppendTermLine(L"  [说明] 0 是全透明，100 是不透明；只影响卡片和面板，不改变壁纸。");
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateAll(h);
                 return 0;
             }
             if (g_termResizeDragging) {
                 g_termResizeDragging = false;
                 SaveTermHeight();
                 if (GetCapture() == h) ReleaseCapture();
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateAll(h);
                 return 0;
             }
             if (g_termScrollDragging) {
                 g_termScrollDragging = false;
                 if (GetCapture() == h) ReleaseCapture();
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateTerminal();
                 return 0;
             }
             if (g_scrollDragging) {
                 g_scrollDragging = false;
                 if (GetCapture() == h) ReleaseCapture();
-                InvalidateRect(h, nullptr, FALSE);
+                UiInvalidateView(h);
                 return 0;
             }
             POINT pt{(short)LOWORD(lp), (short)HIWORD(lp)};
@@ -2841,7 +3931,7 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             int id = g_pressedId;
             g_pressedId = 0;
             if (GetCapture() == h) ReleaseCapture();
-            InvalidateRect(h, nullptr, FALSE);
+            if (id) UiInvalidateHit(id);
             if (!id) break;
             bool inside = false;
             for (auto& hit : g_hits) {
@@ -2850,15 +3940,21 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (inside) ActivateButton(id, h);
             return 0;
         }
-        case WM_CAPTURECHANGED:
+        case WM_CAPTURECHANGED: {
             if (g_termResizeDragging) SaveTermHeight();
             if (g_glassSliderDragging) SaveGlassPercent();
+            bool contentDragged = g_termResizeDragging || g_glassSliderDragging || (g_pressedId != 0);
+            bool termDragged = g_termScrollDragging;
             g_pressedId = 0;
             g_termResizeDragging = false;
             g_termScrollDragging = false;
             g_glassSliderDragging = false;
-            InvalidateRect(h, nullptr, FALSE);
+            g_scrollDragging = false;
+            if (contentDragged) UiInvalidateAll(h);
+            else if (termDragged) UiInvalidateTerminal();
+            else UiInvalidateView(h);
             return 0;
+        }
         case WM_CTLCOLOREDIT: {
             HDC dc = (HDC)wp;
             SetTextColor(dc, C_TEXT);
@@ -2872,12 +3968,20 @@ static LRESULT CALLBACK NativeWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_CLOSE:
             if (g_nameEditRow >= 0) CommitNameEdit(true);
-            DestroyWindow(h);
+            if (g_exitRequested.load() || g_systemShutdown.load()) {
+                RemoveTrayIcon(h);
+                DestroyWindow(h);
+            } else {
+                // 点右上角关闭只缩到托盘，守护/网页服务继续运行；真正退出走托盘菜单或“退出控制台”
+                HideToTray(h);
+            }
             return 0;
         case WM_DESTROY:
             KillTimer(h, 1);
             if (g_editBrush) { DeleteObject(g_editBrush); g_editBrush = nullptr; }
             ReleaseBackground();
+            ReleaseCache();
+            RemoveTrayIcon(h);
             g_quit = true;
             g_hwnd = nullptr;
             PostQuitMessage(0);
@@ -2909,47 +4013,68 @@ static bool CreateNativeWindow() {
     wc.lpszClassName = L"AdbFpNativeWnd";
     if (!RegisterClassExW(&wc)) return false;
 
-    typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
-    UINT dpi = 96;
-    auto getDpi = reinterpret_cast<PFN_GetDpiForWindow>(
-        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-    if (getDpi) {
-        // 先用默认 DPI 建窗，随后按窗口实际 DPI 调整
-    }
-    HDC screen = GetDC(nullptr);
-    if (screen) { dpi = (UINT)GetDeviceCaps(screen, LOGPIXELSX); ReleaseDC(nullptr, screen); }
-    g_scale = dpi / 96.0;
-
-    // 小屏/高缩放时按工作区自适应，保证整窗放得下
+    UINT sysDpi = SystemDpiSafe();
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    double fitW = (work.right - work.left - 40.0) / UI_W;
-    double fitH = (work.bottom - work.top - 60.0) / UI_H;
-    if (fitW < g_scale) g_scale = fitW;
-    if (fitH < g_scale) g_scale = fitH;
-    if (g_scale < 0.75) g_scale = 0.75;
-    if (g_scale > 2.0) g_scale = 2.0;
+    g_scale = ComputeUiScale(sysDpi, work);
+
+    typedef BOOL (WINAPI *PFN_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    auto adjDpi = reinterpret_cast<PFN_AdjustWindowRectExForDpi>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi"));
+    auto adjustRect = [&](RECT* r, UINT dpi) {
+        if (adjDpi) adjDpi(r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+        else AdjustWindowRectEx(r, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    };
 
     int w = UiPx(UI_W), h = UiPx(UiLayoutH());
-    int maxH = work.bottom - work.top - 60;
+    int maxH = (int)(work.bottom - work.top) - 60;
+    if (maxH < 360) maxH = 360;
     if (h > maxH) h = maxH;
     RECT wr{0, 0, w, h};
-    AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    adjustRect(&wr, sysDpi);
     w = wr.right - wr.left;
     h = wr.bottom - wr.top;
     int x = work.left + ((work.right - work.left) - w) / 2;
     int y = work.top + ((work.bottom - work.top) - h) / 2;
 
-    HWND hwnd = CreateWindowExW(0, L"AdbFpNativeWnd", L"ADB-FTP PE Anytime",
+    // 记住上次的位置和大小；上次在最大化时也恢复最大化状态
+    bool startMaximized = false;
+    int px = 0, py = 0, pw = 0, ph = 0;
+    if (LoadWindowPlacement(px, py, pw, ph, startMaximized)) {
+        RECT minTrack{0, 0, UiPx(980), UiPx(560)};
+        adjustRect(&minTrack, sysDpi);
+        int minW = minTrack.right - minTrack.left;
+        int minH = minTrack.bottom - minTrack.top;
+        if (pw < minW) pw = minW;
+        if (ph < minH) ph = minH;
+        POINT anchor{px + pw / 2, py + 40};
+        HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+        RECT mwork{};
+        WorkAreaForMonitor(mon, mwork);
+        int ww = mwork.right - mwork.left;
+        int wh = mwork.bottom - mwork.top;
+        if (pw > ww) pw = ww;
+        if (ph > wh) ph = wh;
+        if (pw <= ww) px = std::max((int)mwork.left, std::min(px, (int)mwork.right - pw));
+        else px = mwork.left;
+        if (ph <= wh) py = std::max((int)mwork.top, std::min(py, (int)mwork.bottom - ph));
+        else py = mwork.top;
+        x = px; y = py; w = pw; h = ph;
+    }
+
+    std::wstring title = L"ADB-FTP PE Anytime v" ADBFP_VERSION_WIDE;
+    HWND hwnd = CreateWindowExW(0, L"AdbFpNativeWnd", title.c_str(),
                                 WS_OVERLAPPEDWINDOW, x, y, w, h,
                                 nullptr, nullptr, inst, nullptr);
     if (!hwnd) return false;
     g_hwnd = hwnd;
 
+    // 窗口落到不同 DPI 的显示器时，按实际窗口 DPI 重新计算字号与布局
+    ApplyDpiScale(hwnd, WindowDpiSafe(hwnd));
     ApplyTitleBarTheme(hwnd);
 
-    ShowWindow(hwnd, SW_SHOWNORMAL);
-    ShowWindow(hwnd, SW_RESTORE);
+    if (startMaximized) ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+    else ShowWindow(hwnd, SW_SHOWNORMAL);
     UpdateWindow(hwnd);
     return true;
 }
@@ -2977,7 +4102,8 @@ static int RunApp() {
     if (inst && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND old = FindWindowW(L"AdbFpNativeWnd", nullptr);
         if (old) {
-            ShowWindow(old, SW_RESTORE);
+            // 让旧实例自己恢复：它知道隐藏前是不是最大化状态
+            PostMessageW(old, WM_APP + 21, 0, 0);
             SetForegroundWindow(old);
             return 0;
         }
@@ -3063,7 +4189,48 @@ static int RunApp() {
     return 0;
 }
 
+static void WriteStdoutBytes(const std::string& bytes) {
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool closeHandle = false;
+    if (h == NULL || h == INVALID_HANDLE_VALUE) {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS)) return;
+        h = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, NULL,
+                        OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) return;
+        closeHandle = true;
+    }
+    DWORD wr = 0;
+    WriteFile(h, bytes.data(), (DWORD)bytes.size(), &wr, NULL);
+    if (closeHandle) CloseHandle(h);
+}
+
+static void WriteConsoleVersionLine() {
+    WriteStdoutBytes(std::string("ADB-FTP PE Anytime Console v") + ADBFP_VERSION + "\r\n");
+}
+
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--version") {
+            WriteConsoleVersionLine();
+            return 0;
+        }
+    }
+    // 命令行自检/导出诊断包：不启动界面，也不影响正在运行的控制台实例
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--env-check" || a == "--export-diag") {
+            g_base = ParentDir(ParentDir(ExePath()));
+            if (a == "--env-check") {
+                AdbfpDiag::Report rep = AdbfpDiag::RunEnvironmentChecks(g_base);
+                WriteStdoutBytes(rep.text);
+                return rep.fail > 0 ? 2 : 0;
+            }
+            AdbfpDiag::ExportResult er = AdbfpDiag::ExportDiagnosticPackage(g_base);
+            std::string msg = er.message + (er.zipPath.empty() ? "" : ("\r\n" + WideToUtf8(er.zipPath))) + "\r\n";
+            WriteStdoutBytes(msg);
+            return er.ok ? 0 : 1;
+        }
+    }
     typedef BOOL (WINAPI *PFN_SetDpiCtx)(HANDLE);
     auto setDpi = reinterpret_cast<PFN_SetDpiCtx>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
